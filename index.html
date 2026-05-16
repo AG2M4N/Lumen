@@ -508,6 +508,7 @@ function FileExplorer({ tree, openFilePaths, activeFilePath, onOpen, onOpenFolde
       background:'#06060c',
       borderRight:'1px solid #1a1a28',
       fontFamily:'JetBrains Mono, monospace',
+      overflow:'hidden', minHeight:0,
     }}>
       {/* Header */}
       <div style={{ padding:'8px 8px 8px 14px', borderBottom:'1px solid #111118', flexShrink:0, display:'flex', alignItems:'center', gap:4 }}>
@@ -737,6 +738,11 @@ function CodeEditor({ content, language, onChange, winId }) {
   });
 
   const handleKeyDown = (e) => {
+    // Block shortcuts that should bubble to the app without affecting editor content
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); return; }
+    if ((e.metaKey || e.ctrlKey) && e.key === '.') { e.preventDefault(); return; }
+    if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); return; }
+
     const ta = e.target;
     const s = ta.selectionStart, end = ta.selectionEnd;
     const val = content;
@@ -1786,14 +1792,23 @@ function App() {
   useEffect(() => {
     if (!window.lumen?.onBeforeClose) return;
     const unsub = window.lumen.onBeforeClose(async () => {
-      const { canvases, activeCanvasId, windows, activeId, pan, zoom } = liveStateRef.current;
-      const cur = canvases?.find(c => c.id === activeCanvasId);
-      if (cur?.filePath && window.lumen) {
-        await window.lumen.saveCanvas(cur.filePath, {
-          version: 1, name: cur.name, windows, activeId, pan, zoom,
-        });
+      try {
+        const { canvases, activeCanvasId, windows, activeId, pan, zoom } = liveStateRef.current;
+        if (canvases && window.lumen) {
+          await Promise.all(canvases.map(c => {
+            if (!c.filePath) return Promise.resolve();
+            // Active canvas uses live state; others use their last saved snapshot
+            const state = c.id === activeCanvasId
+              ? { windows, activeId, pan, zoom }
+              : (canvasSavedRef.current[c.id] || { windows: [], activeId: null, pan: { x:0, y:0 }, zoom: 1 });
+            return window.lumen.saveCanvas(c.filePath, { version: 1, name: c.name, ...state });
+          }));
+        }
+      } catch (_) {
+        // Save failed — still close rather than leaving the app stuck
+      } finally {
+        window.lumen.confirmClose();
       }
-      window.lumen.confirmClose();
     });
     return unsub;
   }, []);

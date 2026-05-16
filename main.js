@@ -24,10 +24,21 @@ function createWindow() {
   });
   win.loadFile('index.html');
 
-  // Intercept close so the renderer can save before quitting
+  // Intercept close so the renderer can save before quitting.
+  // Safety timeout: if the renderer doesn't respond within 4 seconds, force close.
+  let closeTimer = null;
   win.on('close', (e) => {
     e.preventDefault();
     win.webContents.send('app-before-close');
+    closeTimer = setTimeout(() => {
+      closeTimer = null;
+      win.destroy();
+    }, 4000);
+  });
+
+  // Clear the timeout if confirm-close arrives in time (handler below calls win.destroy())
+  win.on('closed', () => {
+    if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
   });
 
   return win;
@@ -224,9 +235,9 @@ app.whenReady().then(() => {
       'lcanvas',                   // Lumen canvas files
     ]);
 
-    const MAX_FILES   = 20;  // per directory (filtered to allowed exts)
-    const MAX_FOLDERS = 10;  // subdirectories per directory
-    const MAX_DEPTH   = 4;
+    const MAX_FILES   = 500; // per directory (filtered to allowed exts)
+    const MAX_FOLDERS = 100; // subdirectories per directory
+    const MAX_DEPTH   = 6;
 
     const readDir = (dir, depth) => {
       if (depth > MAX_DEPTH) return [];
