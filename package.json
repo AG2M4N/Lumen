@@ -1,0 +1,31 @@
+{
+  "name": "lumen",
+  "version": "1.1.0",
+  "description": "Lumen — Spatial C++ Editor",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder"
+  },
+  "build": {
+    "appId": "com.lumen.editor",
+    "productName": "Lumen",
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "icon.icns",
+      "target": [{ "target": "dmg", "arch": ["arm64"] }]
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html"
+    ],
+    "dmg": {
+      "title": "Lumen"
+    }
+  },
+  "devDependencies": {
+    "electron": "^29.0.0",
+    "electron-builder": "^24.13.3"
+  }
+}

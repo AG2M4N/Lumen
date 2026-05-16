@@ -1,0 +1,2505 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lumen — C++ Workspace</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100vw; height: 100vh; overflow: hidden; background: #0a0a0a; }
+  body {
+    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    color: #e2e2e2;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  #root { width: 100vw; height: 100vh; }
+  pre, code, textarea { font-family: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace; }
+
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #2a2a2a; border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:hover { background: #3a3a3a; background-clip: padding-box; border: 2px solid transparent; }
+
+  @keyframes lumen-float   { 0%,100%{transform:translate(0,0)} 50%{transform:translate(3px,-5px)} }
+  @keyframes lumen-float-2 { 0%,100%{transform:translate(0,0)} 50%{transform:translate(-4px,3px)} }
+  @keyframes lumen-float-3 { 0%,100%{transform:translate(0,0)} 50%{transform:translate(2px,4px)} }
+  @keyframes lumen-twinkle { 0%,100%{opacity:0.3} 50%{opacity:0.9} }
+  @keyframes lumen-flow    { to{stroke-dashoffset:-100} }
+  @keyframes lumen-spin    { to{transform:rotate(360deg)} }
+  @keyframes lumen-blink   { 0%,49%{opacity:1} 50%,100%{opacity:0} }
+  @keyframes lumen-slideup    { from{opacity:0;transform:translateY(6px)} to{opacity:1;transform:translateY(0)} }
+  @keyframes lumen-pulse-ring { 0%{transform:scale(1);opacity:0.8} 100%{transform:scale(2.6);opacity:0} }
+
+  .lumen-blink { animation: lumen-blink 1.06s steps(1) infinite; }
+  .lumen-dragging, .lumen-dragging * { cursor: grabbing !important; user-select: none !important; }
+  button { font-family: inherit; cursor: pointer; }
+
+  /* Editor textarea / highlight overlay */
+  .code-editor-wrap { position: relative; flex: 1; overflow: hidden; background: #101012; }
+  .code-highlight {
+    position: absolute; top: 0; left: 0;
+    pointer-events: none; overflow: hidden;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12px; line-height: 19px;
+    padding: 10px 16px 30px 0;
+    white-space: pre; tab-size: 4;
+    color: #e2e2e2; min-width: 100%;
+  }
+  .code-textarea {
+    position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+    background: transparent;
+    color: transparent;
+    caret-color: #e2e2e2;
+    resize: none; border: none; outline: none;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12px; line-height: 19px;
+    padding: 10px 16px 30px 0;
+    white-space: pre; tab-size: 4;
+    overflow: auto;
+    -webkit-text-fill-color: transparent;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" crossorigin></script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect } = React;
+
+// ═══════════════════════════════════════════════════════════
+// FILE HELPERS
+// ═══════════════════════════════════════════════════════════
+function getFileType(name) {
+  const base = name.toLowerCase();
+  const ext = base.split('.').pop();
+  if (base === 'main.cpp' || base === 'main.c' || base === 'main.cc') return 'main';
+  if (['h','hpp','hxx'].includes(ext)) return 'header';
+  if (['cpp','cc','cxx','c'].includes(ext)) return 'source';
+  if (['md','txt','rst','markdown'].includes(ext)) return 'doc';
+  return 'source';
+}
+
+function getLanguage(name) {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  return ext === 'md' ? 'md' : 'cpp';
+}
+
+// Flatten a directory tree into a list of { id (path), name } file objects
+function flattenTree(items, result = []) {
+  if (!items) return result;
+  for (const item of items) {
+    if (item.type === 'folder') flattenTree(item.children, result);
+    else result.push({ id: item.path, name: item.name });
+  }
+  return result;
+}
+
+// ═══════════════════════════════════════════════════════════
+// CONSTELLATION GRAPH  (nodes + edges come from App state)
+// ═══════════════════════════════════════════════════════════
+
+const TYPE_COLOR = {
+  folder: '#ff9a00',   // vivid amber-orange
+  main:   '#00ff88',   // electric lime
+  header: '#ff2d78',   // neon pink/magenta
+  source: '#00c8ff',   // electric cyan
+  doc:    '#b06eff',   // vivid violet
+};
+
+// ═══════════════════════════════════════════════════════════
+// PALETTE
+// ═══════════════════════════════════════════════════════════
+const P = {
+  text:    '#e2e2e2',
+  dim:     '#8a8a8a',
+  dimmer:  '#5a5a5a',
+  comment: '#6b7280',
+  keyword: '#818cf8',
+  string:  '#86efac',
+  number:  '#fcd34d',
+  fn:      '#7dd3fc',
+  type:    '#c4b5fd',
+  preproc: '#f0abfc',
+  op:      '#cbd5e1',
+  green:   '#22c55e',
+  red:     '#ef4444',
+  amber:   '#f59e0b',
+};
+
+// ═══════════════════════════════════════════════════════════
+// C++ SYNTAX TOKENIZER
+// ═══════════════════════════════════════════════════════════
+const CPP_KW = new Set([
+  'auto','break','case','catch','class','const','constexpr','continue','default',
+  'delete','do','double','else','enum','explicit','export','extern','false','float',
+  'for','friend','goto','if','inline','int','long','mutable','namespace','new',
+  'noexcept','nullptr','operator','private','protected','public','register','return',
+  'short','signed','sizeof','static','static_cast','struct','switch','template',
+  'this','throw','true','try','typedef','typename','union','unsigned','using',
+  'virtual','void','volatile','while','char','bool','size_t','std','override','final',
+  'const_cast','dynamic_cast','reinterpret_cast',
+]);
+
+function tokenizeLine(line) {
+  const toks = [];
+  let i = 0, n = line.length;
+  while (i < n) {
+    const c = line[i];
+    if (c === '/' && line[i+1] === '/') { toks.push({ k:'comment', t: line.slice(i) }); break; }
+    if (c === '#' && (i === 0 || /^\s+$/.test(line.slice(0,i)))) {
+      let j = i; while (j < n && line[j] !== ' ' && line[j] !== '\t') j++;
+      toks.push({ k:'preproc', t: line.slice(i, j) }); i = j; continue;
+    }
+    if (c === '"' || c === "'") {
+      const q = c; let j = i+1;
+      while (j < n && line[j] !== q) { if (line[j]==='\\') j++; j++; }
+      j = Math.min(j+1, n);
+      toks.push({ k:'string', t: line.slice(i,j) }); i = j; continue;
+    }
+    if (/[0-9]/.test(c) && (i===0 || !/[a-zA-Z_]/.test(line[i-1]))) {
+      let j = i; while (j<n && /[0-9a-fA-FxX._]/.test(line[j])) j++;
+      while (j<n && /[fFuUlL]/.test(line[j])) j++;
+      toks.push({ k:'number', t: line.slice(i,j) }); i = j; continue;
+    }
+    if (/[a-zA-Z_]/.test(c)) {
+      let j = i; while (j<n && /[a-zA-Z0-9_]/.test(line[j])) j++;
+      const word = line.slice(i,j);
+      let k2 = j; while (k2<n && line[k2]===' ') k2++;
+      if (CPP_KW.has(word))                    toks.push({ k:'keyword', t: word });
+      else if (/^[A-Z][a-zA-Z0-9_]*$/.test(word)) toks.push({ k:'type', t: word });
+      else if (line[k2]==='(')                 toks.push({ k:'fn', t: word });
+      else                                     toks.push({ k:'ident', t: word });
+      i = j; continue;
+    }
+    if (/[+\-*/%=<>!&|^~?:]/.test(c)) {
+      let j = i; while (j<n && /[+\-*/%=<>!&|^~?:]/.test(line[j])) j++;
+      toks.push({ k:'op', t: line.slice(i,j) }); i = j; continue;
+    }
+    toks.push({ k:'plain', t: c }); i++;
+  }
+  return toks;
+}
+
+function highlightCpp(src) { return src.split('\n').map(tokenizeLine); }
+function highlightMd(src) {
+  return src.split('\n').map(l => {
+    if (l.startsWith('#')) return [{ k:'keyword', t:l }];
+    if (l.startsWith('    ') || l.startsWith('\t')) return [{ k:'string', t:l }];
+    if (l.startsWith('- ') || l.startsWith('* ')) return [{ k:'fn', t:l }];
+    return [{ k:'plain', t:l }];
+  });
+}
+function tokenColor(k) {
+  const m = { comment:P.comment, keyword:P.keyword, type:P.type, string:P.string,
+               number:P.number, fn:P.fn, preproc:P.preproc, op:P.op };
+  return m[k] || P.text;
+}
+function highlight(content, language) {
+  return language === 'md' ? highlightMd(content) : highlightCpp(content);
+}
+
+// ═══════════════════════════════════════════════════════════
+// ICONS
+// ═══════════════════════════════════════════════════════════
+const IC = {
+  close:  <svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/></svg>,
+  play:   <svg width="9" height="10" viewBox="0 0 9 10" fill="currentColor"><path d="M1 1.5l7 3.5-7 3.5V1.5z"/></svg>,
+  stop:   <svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor"><rect x="1" y="1" width="7" height="7" rx="1"/></svg>,
+  cog:    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.2" stroke="currentColor" strokeWidth="1.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round"/></svg>,
+  tile:   <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><rect x="1.5" y="1.5" width="4.5" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.1"/><rect x="8" y="1.5" width="4.5" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.1"/><rect x="1.5" y="8" width="4.5" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.1"/><rect x="8" y="8" width="4.5" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.1"/></svg>,
+  search: <svg width="13" height="13" viewBox="0 0 13 13" fill="none"><circle cx="5.5" cy="5.5" r="4" stroke="currentColor" strokeWidth="1.3"/><path d="M8.5 8.5l3 3" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/></svg>,
+  folder: <svg width="12" height="12" viewBox="0 0 14 14" fill="none"><path d="M1 4.5A1.5 1.5 0 012.5 3H5l1.5 1.5H11.5A1.5 1.5 0 0113 6v4.5A1.5 1.5 0 0111.5 12h-9A1.5 1.5 0 011 10.5v-6z" stroke="currentColor" strokeWidth="1"/></svg>,
+  drag:   <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor"><circle cx="2" cy="2" r="0.8"/><circle cx="5" cy="2" r="0.8"/><circle cx="8" cy="2" r="0.8"/><circle cx="2" cy="5" r="0.8"/><circle cx="5" cy="5" r="0.8"/><circle cx="8" cy="5" r="0.8"/><circle cx="2" cy="8" r="0.8"/><circle cx="5" cy="8" r="0.8"/><circle cx="8" cy="8" r="0.8"/></svg>,
+  cpp:    <svg width="12" height="12" viewBox="0 0 14 14" fill="none"><path d="M7 1l5 3v6l-5 3-5-3V4l5-3z" stroke="#7dd3fc" strokeWidth="1" fill="rgba(125,211,252,0.06)"/></svg>,
+  hpp:    <svg width="12" height="12" viewBox="0 0 14 14" fill="none"><path d="M7 1l5 3v6l-5 3-5-3V4l5-3z" stroke="#c4b5fd" strokeWidth="1" fill="rgba(196,181,253,0.06)"/></svg>,
+  md:     <svg width="12" height="12" viewBox="0 0 14 14" fill="none"><rect x="1.5" y="2.5" width="11" height="9" rx="1.5" stroke="#9ca3af" strokeWidth="1"/></svg>,
+  save:   <svg width="12" height="12" viewBox="0 0 14 14" fill="none"><path d="M2 2h8l2 2v8a1 1 0 01-1 1H3a1 1 0 01-1-1V2z" stroke="currentColor" strokeWidth="1"/><path d="M5 13V8h4v5" stroke="currentColor" strokeWidth="1"/><path d="M4 2v3h5V2" stroke="currentColor" strokeWidth="1"/></svg>,
+  open:   <svg width="12" height="12" viewBox="0 0 14 14" fill="none"><path d="M1 5.5A1.5 1.5 0 012.5 4H5l1.5 1.5H11.5A1.5 1.5 0 0113 7v3.5A1.5 1.5 0 0111.5 12h-9A1.5 1.5 0 011 10.5v-5z" stroke="currentColor" strokeWidth="1"/></svg>,
+  plus:   <svg width="11" height="11" viewBox="0 0 11 11" fill="none"><path d="M5.5 1v9M1 5.5h9" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/></svg>,
+  canvas: <svg width="12" height="12" viewBox="0 0 14 14" fill="none"><rect x="1.5" y="3.5" width="11" height="8" rx="1.5" stroke="#b06eff" strokeWidth="1"/><path d="M4.5 1.5h5" stroke="#b06eff" strokeWidth="1" strokeLinecap="round"/><circle cx="7" cy="7.5" r="1.5" fill="rgba(176,110,255,0.35)" stroke="#b06eff" strokeWidth="0.8"/></svg>,
+  image:  <svg width="13" height="13" viewBox="0 0 14 14" fill="none"><rect x="1" y="2.5" width="12" height="9" rx="1.5" stroke="currentColor" strokeWidth="1"/><circle cx="4.5" cy="5.5" r="1" fill="currentColor"/><path d="M1.5 10.5l3-3.5 2.5 3 2-2.5 3 4" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" strokeLinecap="round"/></svg>,
+};
+
+function fileIcon(name) {
+  if (!name) return IC.cpp;
+  if (name.endsWith('.lcanvas')) return IC.canvas;
+  if (name.endsWith('.cpp') || name.endsWith('.cc') || name.endsWith('.c')) return IC.cpp;
+  if (name.endsWith('.h') || name.endsWith('.hpp') || name.endsWith('.hxx')) return IC.hpp;
+  if (name.endsWith('.md')) return IC.md;
+  return IC.cpp;
+}
+
+// ═══════════════════════════════════════════════════════════
+// TOP BAR
+// ═══════════════════════════════════════════════════════════
+function TrafficLights() {
+  return (
+    <div style={{ display:'flex', gap:8, alignItems:'center', WebkitAppRegion:'no-drag' }}>
+      <span style={{ width:12, height:12, borderRadius:'50%', background:'#ff5f57', display:'inline-block' }}/>
+      <span style={{ width:12, height:12, borderRadius:'50%', background:'#febc2e', display:'inline-block' }}/>
+      <span style={{ width:12, height:12, borderRadius:'50%', background:'#28c840', display:'inline-block' }}/>
+    </div>
+  );
+}
+
+function LumenMark() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 22 22" fill="none">
+      <circle cx="11" cy="11" r="9" stroke="#22c55e" strokeWidth="1" strokeDasharray="2 3"/>
+      <circle cx="11" cy="11" r="2.5" fill="#22c55e"/>
+      <circle cx="3.5" cy="11" r="1.3" fill="#c4b5fd"/>
+      <circle cx="18.5" cy="11" r="1.3" fill="#7dd3fc"/>
+    </svg>
+  );
+}
+
+function TBBtn({ children, onClick, title, accent }) {
+  const [hov, setHov] = useState(false);
+  return (
+    <button onClick={onClick} title={title}
+      onMouseEnter={() => setHov(true)} onMouseLeave={() => setHov(false)}
+      style={{
+        height:28, padding:'0 10px', gap:6,
+        display:'flex', alignItems:'center',
+        background: hov ? (accent ? 'rgba(34,197,94,0.15)' : '#1a1a1a') : 'transparent',
+        color: accent ? (hov ? '#22c55e' : '#86efac') : (hov ? P.text : '#9a9a9a'),
+        border: `1px solid ${hov ? (accent ? 'rgba(34,197,94,0.4)' : '#252525') : '#1c1c1c'}`,
+        borderRadius:7, fontSize:11.5, letterSpacing:0.2,
+        transition:'all 0.12s',
+      }}
+    >{children}</button>
+  );
+}
+
+function TopBar({ onTile, onOpenAll, onCloseAll, onCmdPalette, onOpenFile, onOpenFolder, projectRoot }) {
+  return (
+    <div style={{
+      height:44, flexShrink:0,
+      display:'flex', alignItems:'center', gap:10,
+      background:'#070707',
+      borderBottom:'1px solid #161616',
+      padding:'0 14px',
+      WebkitAppRegion:'drag',
+    }}>
+      <div style={{ WebkitAppRegion:'no-drag', display:'flex', alignItems:'center', gap:10 }}>
+        <TrafficLights />
+        <div style={{ width:8 }}/>
+        <LumenMark />
+        <span style={{ fontWeight:600, fontSize:13, color:P.text, letterSpacing:0.2 }}>Lumen</span>
+        {projectRoot && (
+          <span style={{ fontSize:10, color:'#555', fontFamily:'JetBrains Mono, monospace', maxWidth:180, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>
+            {projectRoot.split('/').pop()}
+          </span>
+        )}
+      </div>
+
+      <div style={{ flex:1, display:'flex', justifyContent:'center', WebkitAppRegion:'no-drag' }}>
+        <button onClick={onCmdPalette} style={{
+          display:'flex', alignItems:'center', gap:10,
+          background:'#0e0e0e', border:'1px solid #1c1c1c',
+          color:'#666', padding:'6px 10px 6px 12px',
+          borderRadius:7, fontSize:11.5, minWidth:280,
+          fontFamily:'inherit',
+        }}>
+          <span style={{ color:'#4a4a4a' }}>{IC.search}</span>
+          <span style={{ flex:1, textAlign:'left' }}>Jump to file, run command…</span>
+          <span style={{
+            padding:'2px 5px', borderRadius:4,
+            background:'#161616', color:'#555', fontSize:10,
+            fontFamily:'JetBrains Mono, monospace',
+          }}>⌘K</span>
+        </button>
+      </div>
+
+      <div style={{ display:'flex', gap:6, alignItems:'center', WebkitAppRegion:'no-drag' }}>
+        <button onClick={onOpenFolder} title="Open Folder" style={{
+          height:26, padding:'0 10px', display:'flex', alignItems:'center', gap:5,
+          background:'rgba(255,154,0,0.12)', color:'#ff9a00',
+          border:'1px solid rgba(255,154,0,0.3)', borderRadius:5,
+          fontSize:11, fontWeight:600, letterSpacing:0.3,
+        }}>
+          {IC.folder} <span>Open Folder</span>
+        </button>
+        <TBBtn onClick={onOpenFile} title="Open file from disk">{IC.open}<span>Open</span></TBBtn>
+        <TBBtn onClick={onTile} title="Tile all open windows">{IC.tile}<span>Tile</span></TBBtn>
+        <TBBtn onClick={onCloseAll} title="Close all windows"><span>Close all</span></TBBtn>
+        <TBBtn title="Settings">{IC.cog}</TBBtn>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+// FILE EXPLORER
+// ═══════════════════════════════════════════════════════════
+
+function FileExplorer({ tree, openFilePaths, activeFilePath, onOpen, onOpenFolder,
+                        canvases, activeCanvasId, onSwitchCanvas, onNewCanvas, onDeleteCanvas,
+                        onDeleteFile, onNewFile, onCollapse }) {
+  const [expanded, setExpanded] = React.useState(new Set());
+  const [filter, setFilter]     = React.useState('');
+  const [hov, setHov]           = React.useState(null);
+  const [hovType, setHovType]   = React.useState(null); // 'file' | 'folder'
+  const [sortBy, setSortBy]     = React.useState('name');   // 'name' | 'modified' | 'type'
+  const [sortDir, setSortDir]   = React.useState('asc');    // 'asc' | 'desc'
+  const [newFileName, setNewFileName] = React.useState(null); // null = hidden, string = typing
+  const newFileRef = React.useRef();
+
+  // Cmd+Delete → delete hovered file
+  React.useEffect(() => {
+    const handler = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Backspace') {
+        if (hov && hovType === 'file') {
+          e.preventDefault();
+          onDeleteFile(hov);
+        }
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [hov, hovType, onDeleteFile]);
+
+  // Auto-expand all top-level folders when tree first loads
+  React.useEffect(() => {
+    if (!tree || tree.length === 0) return;
+    const ids = new Set();
+    tree.forEach(item => { if (item.type === 'folder') ids.add(item.path); });
+    setExpanded(ids);
+  }, [tree]);
+
+  const toggle = (path) =>
+    setExpanded(prev => {
+      const next = new Set(prev);
+      next.has(path) ? next.delete(path) : next.add(path);
+      return next;
+    });
+
+  const cycleSort = (key) => {
+    if (sortBy === key) setSortDir(d => d === 'asc' ? 'desc' : 'asc');
+    else { setSortBy(key); setSortDir('asc'); }
+  };
+
+  // Sort items: folders always first, then by selected criterion
+  const sortItems = (items) => {
+    if (!items || !items.length) return items || [];
+    return [...items].sort((a, b) => {
+      const aFolder = a.type === 'folder', bFolder = b.type === 'folder';
+      if (aFolder !== bFolder) return aFolder ? -1 : 1;
+      // Canvas files always pinned to the bottom
+      const aCanvas = !aFolder && a.name.endsWith('.lcanvas');
+      const bCanvas = !bFolder && b.name.endsWith('.lcanvas');
+      if (aCanvas !== bCanvas) return aCanvas ? 1 : -1;
+      let cmp = 0;
+      if (sortBy === 'name') {
+        cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+      } else if (sortBy === 'modified') {
+        cmp = (a.mtime || 0) - (b.mtime || 0);
+      } else if (sortBy === 'type') {
+        const extA = a.name.includes('.') ? a.name.split('.').pop().toLowerCase() : '';
+        const extB = b.name.includes('.') ? b.name.split('.').pop().toLowerCase() : '';
+        cmp = extA.localeCompare(extB) || a.name.localeCompare(b.name, undefined, { numeric: true });
+      }
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+  };
+
+  function matchSearch(item, q) {
+    if (item.name.toLowerCase().includes(q)) return true;
+    if (item.type === 'folder' && item.children)
+      return item.children.some(c => matchSearch(c, q));
+    return false;
+  }
+
+  const renderItems = (items, depth) => {
+    if (!items || !items.length) return null;
+    const q = filter.trim().toLowerCase();
+    const filtered = q ? items.filter(it => matchSearch(it, q)) : items;
+    const visible = sortItems(filtered);
+    return visible.map(item => {
+      if (item.type === 'folder') {
+        const isOpen = q ? true : expanded.has(item.path);
+        const isHov  = hov === item.path;
+        return (
+          <div key={item.path}>
+            <div
+              onClick={() => toggle(item.path)}
+              onMouseEnter={() => { setHov(item.path); setHovType('folder'); }}
+              onMouseLeave={() => { setHov(null); setHovType(null); }}
+              style={{
+                paddingLeft: 6 + depth * 16,
+                display:'flex', alignItems:'center', gap:5,
+                height:26, cursor:'pointer', userSelect:'none',
+                background: isHov ? 'rgba(255,255,255,0.04)' : 'transparent',
+              }}
+            >
+              <span style={{ color:'#555566', fontSize:8, width:9, textAlign:'center', flexShrink:0 }}>
+                {isOpen ? '▾' : '▸'}
+              </span>
+              <span style={{ color:'#ff9a00', flexShrink:0 }}>{IC.folder}</span>
+              <span style={{
+                fontSize:12, fontFamily:'JetBrains Mono, monospace',
+                color: isHov ? '#e0e0e0' : '#c0c0c0',
+                overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap',
+              }}>{item.name}</span>
+            </div>
+            {isOpen && renderItems(item.children || [], depth + 1)}
+          </div>
+        );
+      } else {
+        const isCanvas  = item.name.endsWith('.lcanvas');
+        const isActive  = activeFilePath === item.path;
+        const isOpen    = openFilePaths.includes(item.path);
+        const isHov     = hov === item.path;
+        const typeColor = isCanvas ? '#b06eff' : (TYPE_COLOR[getFileType(item.name)] || '#8a8a8a');
+        return (
+          <div
+            key={item.path}
+            onClick={() => onOpen(item.path)}
+            onMouseEnter={() => { setHov(item.path); setHovType('file'); }}
+            onMouseLeave={() => { setHov(null); setHovType(null); }}
+            style={{
+              paddingLeft: 10 + (depth + 1) * 16,
+              display:'flex', alignItems:'center', gap:6,
+              height:24, cursor:'pointer',
+              background: isCanvas
+                ? (isHov ? 'rgba(176,110,255,0.08)' : 'rgba(176,110,255,0.04)')
+                : (isActive ? 'rgba(0,200,255,0.08)' : isHov ? 'rgba(255,255,255,0.04)' : 'transparent'),
+              borderLeft: isActive ? `2px solid ${typeColor}88` : isCanvas ? '2px solid rgba(176,110,255,0.3)' : '2px solid transparent',
+            }}
+          >
+            <span style={{ flexShrink:0, lineHeight:1 }}>{fileIcon(item.name)}</span>
+            <span style={{
+              fontSize:12, fontFamily:'JetBrains Mono, monospace',
+              color: isCanvas ? (isHov ? '#c084fc' : '#9b6bd4')
+                : (isActive ? typeColor : isOpen ? '#e2e2e2' : isHov ? '#c8c8c8' : '#8a8a8a'),
+              overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', flex:1,
+            }}>{item.name}</span>
+            {isOpen && !isActive && !isCanvas && (
+              <span style={{
+                width:5, height:5, borderRadius:'50%',
+                background: typeColor, opacity:0.5,
+                flexShrink:0, marginRight:6,
+              }}/>
+            )}
+            {isCanvas && (
+              <span style={{
+                fontSize:9, color:'#6b3fa8', fontFamily:'JetBrains Mono, monospace',
+                flexShrink:0, marginRight:6, letterSpacing:0.5,
+              }}>canvas</span>
+            )}
+          </div>
+        );
+      }
+    });
+  };
+
+  return (
+    <div style={{
+      width:260, flexShrink:0,
+      display:'flex', flexDirection:'column',
+      background:'#06060c',
+      borderRight:'1px solid #1a1a28',
+      fontFamily:'JetBrains Mono, monospace',
+    }}>
+      {/* Header */}
+      <div style={{ padding:'8px 8px 8px 14px', borderBottom:'1px solid #111118', flexShrink:0, display:'flex', alignItems:'center', gap:4 }}>
+        <div style={{ fontSize:9.5, color:'#7070a0', letterSpacing:1.5, fontWeight:700, flex:1 }}>EXPLORER</div>
+        {tree && (
+          <button
+            onClick={() => { setNewFileName(''); setTimeout(() => newFileRef.current?.focus(), 30); }}
+            title="New file"
+            style={{ background:'none', border:'none', color:'#555566', cursor:'pointer', padding:'2px 5px', borderRadius:4, fontSize:14, lineHeight:1, display:'flex', alignItems:'center' }}
+            onMouseEnter={e => e.currentTarget.style.color='#c0c0d0'}
+            onMouseLeave={e => e.currentTarget.style.color='#555566'}
+          >+</button>
+        )}
+        <button
+          onClick={onCollapse}
+          title="Close explorer"
+          style={{ background:'none', border:'none', color:'#555566', cursor:'pointer', padding:'2px 5px', borderRadius:4, fontSize:12, lineHeight:1, display:'flex', alignItems:'center' }}
+          onMouseEnter={e => e.currentTarget.style.color='#c0c0d0'}
+          onMouseLeave={e => e.currentTarget.style.color='#555566'}
+        >‹‹</button>
+      </div>
+
+      {/* Canvas tabs */}
+      <div style={{
+        padding:'7px 8px 7px', borderBottom:'1px solid #111118',
+        display:'flex', flexWrap:'wrap', gap:4, alignItems:'center', flexShrink:0,
+      }}>
+        {canvases.map(c => (
+          <div key={c.id} style={{
+            display:'flex', alignItems:'center',
+            background: c.id === activeCanvasId ? 'rgba(255,154,0,0.16)' : 'transparent',
+            border: `1px solid ${c.id === activeCanvasId ? 'rgba(255,154,0,0.45)' : '#252530'}`,
+            borderRadius:4,
+            transition:'all 0.12s',
+          }}>
+            <button onClick={() => onSwitchCanvas(c.id)} style={{
+              padding:'3px 7px 3px 10px',
+              background:'transparent', border:'none',
+              color: c.id === activeCanvasId ? '#ffb030' : '#555566',
+              fontSize:10.5, cursor:'pointer',
+              fontFamily:'JetBrains Mono, monospace',
+            }}>{c.name}</button>
+            <button
+              onClick={e => { e.stopPropagation(); onDeleteCanvas(c.id); }}
+              title="Close canvas"
+              style={{
+                background:'none', border:'none', padding:'0 5px 0 0',
+                color:'#333', fontSize:13, cursor:'pointer', lineHeight:1,
+                display:'flex', alignItems:'center',
+              }}
+              onMouseEnter={e => e.currentTarget.style.color = '#ef4444'}
+              onMouseLeave={e => e.currentTarget.style.color = '#333'}
+            >×</button>
+          </div>
+        ))}
+        <button
+          onClick={onNewCanvas}
+          title="New canvas"
+          style={{
+            width:22, height:22, padding:0,
+            background:'transparent', border:'1px solid #252530',
+            borderRadius:4, color:'#555566', fontSize:15, cursor:'pointer',
+            display:'flex', alignItems:'center', justifyContent:'center',
+            fontFamily:'monospace',
+          }}>+</button>
+      </div>
+
+      {/* Search */}
+      <div style={{ padding:'8px 10px 6px', flexShrink:0 }}>
+        <div style={{
+          display:'flex', alignItems:'center', gap:6,
+          background:'#0a0a12', border:'1px solid #222232',
+          borderRadius:6, padding:'4px 8px',
+        }}>
+          <span style={{ color:'#555566', flexShrink:0 }}>{IC.search}</span>
+          <input
+            value={filter} onChange={e => setFilter(e.target.value)}
+            placeholder="search files"
+            style={{
+              flex:1, background:'transparent', border:'none', outline:'none',
+              color:P.text, fontSize:11.5,
+              fontFamily:'JetBrains Mono, monospace',
+            }}
+          />
+          {filter && (
+            <button onClick={() => setFilter('')} style={{
+              background:'none', border:'none', color:'#666', cursor:'pointer',
+              padding:0, fontSize:14, lineHeight:1,
+            }}>×</button>
+          )}
+        </div>
+      </div>
+
+      {/* Sort bar */}
+      {tree && (
+        <div style={{
+          padding:'4px 10px 5px', flexShrink:0,
+          borderBottom:'1px solid #111118',
+          display:'flex', alignItems:'center', gap:3,
+        }}>
+          {[
+            { key:'name',     label:'Name'     },
+            { key:'modified', label:'Modified' },
+            { key:'type',     label:'Type'     },
+          ].map(opt => {
+            const active = sortBy === opt.key;
+            return (
+              <button key={opt.key} onClick={() => cycleSort(opt.key)} style={{
+                padding:'2px 7px',
+                background: active ? 'rgba(255,255,255,0.07)' : 'transparent',
+                border: `1px solid ${active ? '#2e2e3e' : '#181820'}`,
+                borderRadius:3,
+                color: active ? '#c0c0d0' : '#444455',
+                fontSize:9.5, cursor:'pointer',
+                fontFamily:'JetBrains Mono, monospace',
+                display:'flex', alignItems:'center', gap:3,
+                transition:'all 0.1s',
+              }}>
+                {opt.label}
+                {active && (
+                  <span style={{ fontSize:8, opacity:0.8 }}>
+                    {sortDir === 'asc' ? '↑' : '↓'}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* File tree or empty state */}
+      {tree ? (
+        <div style={{ flex:1, overflowY:'auto', overflowX:'hidden', padding:'2px 0 8px' }}>
+          {newFileName !== null && (
+            <div style={{ display:'flex', alignItems:'center', gap:6, padding:'3px 10px 3px 14px', background:'rgba(255,255,255,0.04)' }}>
+              <span style={{ color:'#7dd3fc', flexShrink:0, lineHeight:1 }}>{IC.cpp}</span>
+              <input
+                ref={newFileRef}
+                value={newFileName}
+                onChange={e => setNewFileName(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && newFileName.trim()) {
+                    onNewFile(newFileName.trim());
+                    setNewFileName(null);
+                  }
+                  if (e.key === 'Escape') setNewFileName(null);
+                }}
+                onBlur={() => setNewFileName(null)}
+                placeholder="filename.cpp"
+                style={{
+                  flex:1, background:'transparent',
+                  border:'none', borderBottom:'1px solid #818cf8',
+                  outline:'none', color:P.text,
+                  fontSize:12, fontFamily:'JetBrains Mono, monospace',
+                  padding:'1px 0',
+                }}
+              />
+            </div>
+          )}
+          {renderItems(tree, 0)}
+          {tree.length === 0 && (
+            <div style={{
+              padding:'24px 16px', color:'#444', fontSize:11,
+              fontFamily:'JetBrains Mono, monospace', textAlign:'center',
+            }}>
+              Empty folder
+            </div>
+          )}
+        </div>
+      ) : (
+        <div style={{
+          flex:1, display:'flex', flexDirection:'column',
+          alignItems:'center', justifyContent:'center', gap:16, padding:20,
+        }}>
+          <svg width="38" height="38" viewBox="0 0 24 24" fill="none" style={{ opacity:0.55 }}>
+            <path d="M3 7C3 5.9 3.9 5 5 5h4l2 2h8c1.1 0 2 .9 2 2v8c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2V7z"
+              stroke="#ff9a00" strokeWidth="1.5" strokeLinejoin="round"/>
+          </svg>
+          <div style={{ fontSize:13, color:'#aaaaaa', fontFamily:'JetBrains Mono, monospace', textAlign:'center' }}>
+            No project open
+          </div>
+          <div style={{ fontSize:10, color:'#555', fontFamily:'JetBrains Mono, monospace', textAlign:'center', lineHeight:1.7 }}>
+            Open a folder to start exploring
+          </div>
+          <button
+            onClick={onOpenFolder}
+            style={{
+              marginTop:4, padding:'9px 22px',
+              background:'rgba(255,154,0,0.18)', color:'#ffb733',
+              border:'1px solid rgba(255,154,0,0.5)',
+              borderRadius:7, fontSize:12, fontWeight:600, cursor:'pointer',
+              fontFamily:'JetBrains Mono, monospace',
+              boxShadow:'0 0 12px rgba(255,154,0,0.15)',
+            }}
+            onMouseEnter={e => { e.currentTarget.style.background='rgba(255,154,0,0.28)'; e.currentTarget.style.boxShadow='0 0 18px rgba(255,154,0,0.3)'; }}
+            onMouseLeave={e => { e.currentTarget.style.background='rgba(255,154,0,0.18)'; e.currentTarget.style.boxShadow='0 0 12px rgba(255,154,0,0.15)'; }}
+          >Open Folder</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+
+// CODE EDITOR (textarea overlay)
+// ═══════════════════════════════════════════════════════════
+function CodeEditor({ content, language, onChange, winId }) {
+  const taRef = useRef();
+  const hlRef = useRef();
+  const pendingCursor = useRef(null);
+  const lines = useMemo(() => highlight(content, language), [content, language]);
+
+  // Sync textarea scroll → highlight transform
+  const syncScroll = useCallback(() => {
+    const ta = taRef.current, hl = hlRef.current;
+    if (ta && hl) {
+      hl.style.transform = `translate(${-ta.scrollLeft}px, ${-ta.scrollTop}px)`;
+    }
+  }, []);
+
+  // Restore cursor after Tab insertion
+  useEffect(() => {
+    if (pendingCursor.current !== null && taRef.current) {
+      taRef.current.selectionStart = taRef.current.selectionEnd = pendingCursor.current;
+      pendingCursor.current = null;
+    }
+  });
+
+  const handleKeyDown = (e) => {
+    const ta = e.target;
+    const s = ta.selectionStart, end = ta.selectionEnd;
+    const val = content;
+
+    // ── Tab → 4 spaces ──────────────────────────────────────────────
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const newVal = val.slice(0, s) + '    ' + val.slice(end);
+      onChange(newVal);
+      pendingCursor.current = s + 4;
+      return;
+    }
+
+    const PAIRS = { '{':'}', '(':')', '[':']', '"':'"', "'":"'" };
+    const CLOSERS = new Set([')', '}', ']', '"', "'"]);
+
+    // ── Skip over existing closing bracket ───────────────────────────
+    if (CLOSERS.has(e.key) && s === end && val[s] === e.key) {
+      e.preventDefault();
+      pendingCursor.current = s + 1;
+      return;
+    }
+
+    // ── Auto-close pairs ─────────────────────────────────────────────
+    if (PAIRS[e.key]) {
+      e.preventDefault();
+      const closer = PAIRS[e.key];
+      if (s !== end) {
+        // Wrap selection
+        const selected = val.slice(s, end);
+        onChange(val.slice(0, s) + e.key + selected + closer + val.slice(end));
+        pendingCursor.current = end + 1;
+      } else {
+        onChange(val.slice(0, s) + e.key + closer + val.slice(end));
+        pendingCursor.current = s + 1;
+      }
+      return;
+    }
+
+    // ── Backspace: delete pair if cursor is between them ─────────────
+    if (e.key === 'Backspace' && s === end && s > 0) {
+      const before = val[s - 1], after = val[s];
+      if (PAIRS[before] === after) {
+        e.preventDefault();
+        onChange(val.slice(0, s - 1) + val.slice(s + 1));
+        pendingCursor.current = s - 1;
+        return;
+      }
+    }
+
+    // ── Smart Enter ──────────────────────────────────────────────────
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const lineStart = val.lastIndexOf('\n', s - 1) + 1;
+      const currentLine = val.slice(lineStart, s);
+      const indent = currentLine.match(/^(\s*)/)[1];
+      const before = val[s - 1], after = val[s];
+      if (before === '{' && after === '}') {
+        // Between braces → split with extra indent, close brace below
+        const inner = '\n' + indent + '    ';
+        const outer = '\n' + indent;
+        onChange(val.slice(0, s) + inner + outer + val.slice(end));
+        pendingCursor.current = s + inner.length;
+      } else {
+        // Normal enter → preserve indent, add extra indent after {
+        const extra = before === '{' ? '    ' : '';
+        onChange(val.slice(0, s) + '\n' + indent + extra + val.slice(end));
+        pendingCursor.current = s + 1 + indent.length + extra.length;
+      }
+      return;
+    }
+  };
+
+  const LNUMS = lines.length;
+
+  return (
+    <div style={{ flex:1, display:'flex', overflow:'hidden', background:'#101012', minHeight:0 }}>
+      {/* Line numbers */}
+      <div style={{
+        width:46, flexShrink:0,
+        background:'#101012', paddingTop:10,
+        fontFamily:'JetBrains Mono, monospace',
+        fontSize:12, lineHeight:'19px',
+        color:'#2c2c2c', textAlign:'right',
+        paddingRight:10, userSelect:'none',
+        overflow:'hidden',
+      }}>
+        {Array.from({ length: LNUMS }, (_, i) => (
+          <div key={i} style={{ height:19 }}>{i+1}</div>
+        ))}
+      </div>
+
+      {/* Editable area */}
+      <div className="code-editor-wrap" style={{ flex:1 }}>
+        {/* Highlighted backdrop */}
+        <pre ref={hlRef} className="code-highlight" aria-hidden="true" style={{ paddingLeft:4 }}>
+          {lines.map((tokens, i) => (
+            <div key={i} style={{ height:19, display:'block' }}>
+              {tokens.map((tok, j) => (
+                <span key={j} style={{ color: tokenColor(tok.k) }}>{tok.t}</span>
+              ))}
+            </div>
+          ))}
+          {'\n'}
+        </pre>
+
+        {/* Transparent editable textarea */}
+        <textarea
+          ref={taRef}
+          className="code-textarea"
+          value={content}
+          onChange={e => onChange(e.target.value)}
+          onScroll={syncScroll}
+          onKeyDown={handleKeyDown}
+          spellCheck={false}
+          autoCorrect="off"
+          autoCapitalize="off"
+          style={{ paddingLeft:4 }}
+        />
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+// RUN PANEL (per-window terminal output)
+// ═══════════════════════════════════════════════════════════
+function Spinner() {
+  return <span style={{
+    width:10, height:10, borderRadius:'50%',
+    border:'1.5px solid rgba(255,255,255,0.08)',
+    borderTopColor:'#86efac',
+    animation:'lumen-spin 0.7s linear infinite',
+    display:'inline-block', flexShrink:0,
+  }}/>;
+}
+
+function RunPanel({ winId, running, onClose, onStop, onRerun }) {
+  const [log, setLog] = useState([]);
+  const [elapsed, setElapsed] = useState(0);
+  const [stdinVal, setStdinVal] = useState('');
+  const startRef = useRef(0);
+  const scrollRef = useRef();
+  const stdinRef = useRef();
+  const mountedRef = useRef(true);
+
+  useEffect(() => () => { mountedRef.current = false; }, []);
+
+  useEffect(() => {
+    if (!window.lumen) return;
+    const u1 = window.lumen.onOutput(({ id, text, type }) => {
+      if (id !== winId || !mountedRef.current) return;
+      setLog(prev => [...prev, { text, type }]);
+    });
+    const u2 = window.lumen.onDone(({ id }) => {
+      if (id !== winId || !mountedRef.current) return;
+    });
+    return () => { u1?.(); u2?.(); };
+  }, [winId]);
+
+  useEffect(() => {
+    if (!running) return;
+    startRef.current = performance.now();
+    setElapsed(0);
+    const tid = setInterval(() => {
+      if (mountedRef.current) setElapsed((performance.now() - startRef.current) / 1000);
+    }, 80);
+    return () => clearInterval(tid);
+  }, [running]);
+
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [log.length]);
+
+  const prevRunning = useRef(false);
+  useEffect(() => {
+    if (running && !prevRunning.current) {
+      setLog([]);
+      setTimeout(() => stdinRef.current?.focus(), 80);
+    }
+    prevRunning.current = running;
+  }, [running]);
+
+  const sendStdin = () => {
+    const val = stdinVal.trim();
+    setLog(prev => [...prev, { text: '> ' + val, type: 'stdin' }]);
+    if (window.lumen?.sendInput) window.lumen.sendInput(winId, val);
+    setStdinVal('');
+  };
+
+  const typeColor = (t) => {
+    if (t === 'cmd')     return '#9ca3af';
+    if (t === 'success') return P.string;
+    if (t === 'error')   return '#f87171';
+    if (t === 'build')   return '#6b7280';
+    if (t === 'stdin')   return '#fcd34d';
+    return P.text;
+  };
+
+  return (
+    <div style={{
+      height: running ? 184 : 164, flexShrink:0,
+      display:'flex', flexDirection:'column',
+      background:'#07070a',
+      borderTop:'1px solid #1a1a22',
+      animation:'lumen-slideup 0.18s ease',
+      transition:'height 0.15s ease',
+    }}>
+      {/* Header */}
+      <div style={{
+        height:28, flexShrink:0,
+        display:'flex', alignItems:'center',
+        padding:'0 10px', gap:8,
+        background:'#0b0b0f',
+        borderBottom:'1px solid #13131a',
+      }}>
+        {running ? <Spinner /> : (
+          <span style={{
+            width:10, height:10, borderRadius:'50%',
+            background:'rgba(34,197,94,0.2)', color:P.green,
+            display:'inline-flex', alignItems:'center', justifyContent:'center',
+            fontSize:8, fontWeight:700, flexShrink:0,
+          }}>✓</span>
+        )}
+        <span style={{ fontFamily:'JetBrains Mono, monospace', fontSize:10.5, color:'#7a7a7a', letterSpacing:0.3 }}>
+          {running ? 'running' : 'completed'}
+        </span>
+        <span style={{ fontFamily:'JetBrains Mono, monospace', fontSize:10, color:'#444' }}>
+          · {elapsed.toFixed(2)}s
+        </span>
+        <div style={{ flex:1 }}/>
+        {!running && (
+          <button onClick={onRerun} style={{
+            height:18, padding:'0 7px',
+            background:'transparent', border:'1px solid #222',
+            borderRadius:4, color:P.string,
+            fontSize:10, fontWeight:600, cursor:'pointer',
+            display:'flex', alignItems:'center', gap:4,
+            fontFamily:'inherit',
+          }}>↻ rerun</button>
+        )}
+        <button onClick={onClose} title="Hide output" style={{
+          width:18, height:18, borderRadius:4,
+          background:'transparent', border:'none', color:'#555',
+          cursor:'pointer', display:'flex', alignItems:'center', justifyContent:'center',
+          flexShrink:0,
+        }}
+          onMouseEnter={e => e.currentTarget.style.background='#1a1a1a'}
+          onMouseLeave={e => e.currentTarget.style.background='transparent'}
+        >{IC.close}</button>
+      </div>
+
+      {/* Output log */}
+      <div ref={scrollRef} style={{
+        flex:1, overflow:'auto', padding:'5px 12px 4px',
+        fontFamily:'JetBrains Mono, monospace',
+        fontSize:11.5, lineHeight:'17px',
+      }}>
+        {log.map((l, i) => (
+          <div key={i} style={{ color: typeColor(l.type), whiteSpace:'pre-wrap', wordBreak:'break-all' }}>
+            {l.text || '\u00a0'}
+          </div>
+        ))}
+        {running && <div><span className="lumen-blink" style={{ color:P.string }}>▍</span></div>}
+        {!running && log.length === 0 && (
+          <div style={{ color:'#2e2e2e' }}>No output yet — press ▶ Run</div>
+        )}
+      </div>
+
+      {/* stdin input row */}
+      <div style={{
+        flexShrink:0,
+        display:'flex', alignItems:'center',
+        borderTop:'1px solid #111118',
+        background:'#050508',
+        padding:'0 0 0 10px',
+      }}>
+        <span style={{
+          fontFamily:'JetBrains Mono, monospace', fontSize:11,
+          color: running ? '#fcd34d' : '#222',
+          userSelect:'none', flexShrink:0, paddingRight:6,
+          transition:'color 0.2s',
+        }}>▸</span>
+        <input
+          ref={stdinRef}
+          value={stdinVal}
+          onChange={e => setStdinVal(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); if (running) sendStdin(); } }}
+          placeholder={running ? 'type input, Enter to send…' : 'process not running'}
+          disabled={!running}
+          spellCheck={false}
+          style={{
+            flex:1, background:'transparent', border:'none', outline:'none',
+            fontFamily:'JetBrains Mono, monospace', fontSize:11.5,
+            color: running ? P.text : '#252525',
+            padding:'5px 0',
+            cursor: running ? 'text' : 'default',
+          }}
+        />
+        {running && stdinVal && (
+          <button onClick={sendStdin} style={{
+            height:24, padding:'0 9px', margin:'2px',
+            background:'rgba(252,211,77,0.1)', border:'1px solid rgba(252,211,77,0.28)',
+            borderRadius:5, color:'#fcd34d',
+            fontSize:10, fontWeight:600, cursor:'pointer', fontFamily:'inherit', flexShrink:0,
+          }}>send ↵</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+// CODE WINDOW
+// ═══════════════════════════════════════════════════════════
+function WindowHeader({ win, active, zoom, onMouseDown, onClose, onRun, onStop, onSave, onStack, onToggleImage, isDirty }) {
+  const name = win.name || 'untitled.cpp';
+  const pathStr = win.filePath ? win.filePath.split('/').slice(-3).join('/') : name;
+
+  return (
+    <div onMouseDown={onMouseDown} style={{
+      height:34, flexShrink:0,
+      display:'flex', alignItems:'center',
+      padding:'0 8px 0 10px', gap:8,
+      background: active ? '#0d0d10' : '#0a0a0d',
+      borderBottom:'1px solid #1a1a1a',
+      cursor:'grab', userSelect:'none',
+      borderTopLeftRadius:10, borderTopRightRadius:10,
+    }}>
+      <CloseBtn onClick={onClose}/>
+      <span style={{ color:'#3a3a3a' }}>{IC.drag}</span>
+      <span style={{ flexShrink:0 }}>{fileIcon(name)}</span>
+      <span style={{
+        fontSize:12, fontFamily:'JetBrains Mono, monospace',
+        color: active ? P.text : '#8a8a8a', flexShrink:0,
+      }}>
+        {name}
+        {isDirty && <span style={{ color:P.amber, marginLeft:4, fontSize:10 }}>●</span>}
+      </span>
+
+      <div style={{ flex:1, minWidth:6 }}/>
+
+      <span style={{
+        fontSize:10, color:'#444',
+        fontFamily:'JetBrains Mono, monospace',
+        overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', maxWidth:120,
+      }}>{pathStr}</span>
+
+      {/* Image panel toggle */}
+      <button
+        onClick={e => { e.stopPropagation(); onToggleImage(); }}
+        onMouseDown={e => e.stopPropagation()}
+        title={win.imageDataUrl ? (win.imageOpen ? 'Hide image' : 'Show image') : 'Paste an image (⌘V)'}
+        style={{
+          width:24, height:22,
+          display:'flex', alignItems:'center', justifyContent:'center',
+          background: win.imageDataUrl ? (win.imageOpen ? 'rgba(176,110,255,0.15)' : 'transparent') : 'transparent',
+          border:'none',
+          color: win.imageDataUrl ? (win.imageOpen ? '#b06eff' : '#5a3a7a') : '#2a2a2a',
+          borderRadius:4, flexShrink:0, cursor:'pointer', fontSize:13,
+          transition:'color 0.15s',
+        }}
+        onMouseEnter={e => e.currentTarget.style.color = win.imageDataUrl ? '#c084fc' : '#555'}
+        onMouseLeave={e => e.currentTarget.style.color = win.imageDataUrl ? (win.imageOpen ? '#b06eff' : '#5a3a7a') : '#2a2a2a'}
+      >{IC.image}</button>
+
+      {/* Stack button */}
+      <button
+        onClick={e => { e.stopPropagation(); onStack(); }}
+        onMouseDown={e => e.stopPropagation()}
+        title="Stack with window behind"
+        style={{
+          width:24, height:22,
+          display:'flex', alignItems:'center', justifyContent:'center',
+          background:'transparent', border:'none', color:'#3a3a3a',
+          borderRadius:4, flexShrink:0, cursor:'pointer', fontSize:13,
+          transition:'color 0.15s',
+        }}
+        onMouseEnter={e => e.currentTarget.style.color = '#888'}
+        onMouseLeave={e => e.currentTarget.style.color = '#3a3a3a'}
+      >
+        <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
+          <rect x="1" y="4" width="8" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.2"/>
+          <rect x="4" y="1" width="8" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.2"/>
+        </svg>
+      </button>
+
+      {/* Save button */}
+      <button
+        onClick={e => { e.stopPropagation(); onSave(); }}
+        onMouseDown={e => e.stopPropagation()}
+        title="Save (⌘S)"
+        style={{
+          width:24, height:22,
+          display:'flex', alignItems:'center', justifyContent:'center',
+          background:'transparent', border:'none',
+          color: isDirty ? P.amber : '#3a3a3a',
+          borderRadius:4, flexShrink:0, transition:'color 0.15s',
+        }}
+        onMouseEnter={e => e.currentTarget.style.color = '#a0a0a0'}
+        onMouseLeave={e => e.currentTarget.style.color = isDirty ? P.amber : '#3a3a3a'}
+      >{IC.save}</button>
+
+      {/* Run / Stop */}
+      <button
+        onClick={e => { e.stopPropagation(); win.running ? onStop() : onRun(); }}
+        onMouseDown={e => e.stopPropagation()}
+        title={win.running ? 'Stop (⌘.)' : 'Run (⌘↵)'}
+        style={{
+          height:22, padding:'0 9px',
+          display:'flex', alignItems:'center', gap:5,
+          background: win.running ? '#ef4444' : 'rgba(34,197,94,0.14)',
+          color: win.running ? '#fff' : '#86efac',
+          border: win.running ? 'none' : '1px solid rgba(34,197,94,0.32)',
+          borderRadius:5, fontSize:11, fontWeight:600,
+          letterSpacing:0.3, flexShrink:0,
+          boxShadow: win.running ? '0 0 14px rgba(239,68,68,0.3)' : 'none',
+          fontFamily:'inherit', transition:'background 0.15s, box-shadow 0.15s',
+        }}
+      >
+        {win.running ? IC.stop : IC.play}
+        <span>{win.running ? 'Stop' : 'Run'}</span>
+      </button>
+    </div>
+  );
+}
+
+function CloseBtn({ onClick }) {
+  const [hov, setHov] = useState(false);
+  return (
+    <button
+      onClick={e => { e.stopPropagation(); onClick(); }}
+      onMouseDown={e => e.stopPropagation()}
+      onMouseEnter={() => setHov(true)}
+      onMouseLeave={() => setHov(false)}
+      style={{
+        width:12, height:12, borderRadius:'50%',
+        background:'#ff5f57', border:'none',
+        display:'flex', alignItems:'center', justifyContent:'center',
+        padding:0, flexShrink:0,
+      }}
+    >
+      {hov && <svg width="7" height="7" viewBox="0 0 7 7"><path d="M1 1l5 5M6 1l-5 5" stroke="rgba(0,0,0,0.6)" strokeWidth="1.1" strokeLinecap="round"/></svg>}
+    </button>
+  );
+}
+
+function ResizeHandle({ onMouseDown }) {
+  return (
+    <div onMouseDown={onMouseDown} style={{
+      position:'absolute', right:0, bottom:0, width:18, height:18,
+      cursor:'nwse-resize',
+      background:'linear-gradient(135deg, transparent 50%, #2a2a2a 50%, #2a2a2a 62%, transparent 62%, transparent 72%, #2a2a2a 72%, #2a2a2a 84%, transparent 84%)',
+      opacity:0.55,
+    }}/>
+  );
+}
+
+function StackTabBar({ stackWins, activeId, onTabSelect, onUnstack }) {
+  const tabRef = useRef();
+
+  const cycle = useCallback((e) => {
+    e.stopPropagation();
+    const idx = stackWins.findIndex(w => w.id === activeId);
+    const next = (idx + (e.deltaY > 0 ? 1 : -1) + stackWins.length) % stackWins.length;
+    onTabSelect(stackWins[next].id);
+  }, [stackWins, activeId, onTabSelect]);
+
+  return (
+    <div
+      ref={tabRef}
+      onWheel={cycle}
+      style={{
+        display:'flex', flexShrink:0,
+        background:'#090910',
+        borderBottom:'1px solid #1a1a1a',
+        overflowX:'auto', overflowY:'hidden',
+        scrollbarWidth:'none',
+      }}
+    >
+      {stackWins.map(sw => {
+        const isCur = sw.id === activeId;
+        return (
+          <div
+            key={sw.id}
+            onClick={e => { e.stopPropagation(); onTabSelect(sw.id); }}
+            style={{
+              display:'flex', alignItems:'center', gap:5,
+              padding:'0 6px 0 10px', height:28,
+              cursor:'pointer', flexShrink:0,
+              background: isCur ? '#101012' : 'transparent',
+              borderRight:'1px solid #1a1a1a',
+              borderBottom: isCur ? '2px solid #22c55e' : '2px solid transparent',
+            }}
+          >
+            <span style={{ lineHeight:1, flexShrink:0 }}>{fileIcon(sw.name)}</span>
+            <span style={{
+              fontSize:11, fontFamily:'JetBrains Mono, monospace',
+              color: isCur ? '#e2e2e2' : '#555',
+              whiteSpace:'nowrap',
+            }}>{sw.name}</span>
+            <button
+              onClick={e => { e.stopPropagation(); onUnstack(sw.id); }}
+              onMouseDown={e => e.stopPropagation()}
+              style={{
+                background:'none', border:'none',
+                color:'#333', fontSize:13, cursor:'pointer',
+                padding:'0 2px', lineHeight:1, marginLeft:2,
+                display:'flex', alignItems:'center',
+              }}
+              onMouseEnter={e => e.currentTarget.style.color = '#888'}
+              onMouseLeave={e => e.currentTarget.style.color = '#333'}
+            >×</button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function CodeWindow({ win, active, zoom, onUpdate, onClose, onFocus, onRun, onStop, onCloseRun, onSave,
+                      stackWins, onStack, onTabSelect, onUnstack, onToggleImage }) {
+  const content = win.content || '';
+  const language = win.language || 'cpp';
+  const isDirty = false;
+
+  const startDrag = useCallback((e) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    onFocus();
+    const sx = win.x, sy = win.y;
+    const mx = e.clientX, my = e.clientY;
+    document.body.classList.add('lumen-dragging');
+    const move = (mv) => onUpdate({
+      x: sx + (mv.clientX - mx) / zoom,
+      y: sy + (mv.clientY - my) / zoom,
+    });
+    const up = () => {
+      document.body.classList.remove('lumen-dragging');
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mouseup', up);
+    };
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+  }, [win.x, win.y, zoom, onFocus, onUpdate]);
+
+  const startResize = useCallback((e) => {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    onFocus();
+    const sw = win.w, sh = win.h, mx = e.clientX, my = e.clientY;
+    document.body.classList.add('lumen-dragging');
+    const move = (mv) => onUpdate({
+      w: Math.max(320, sw + (mv.clientX - mx) / zoom),
+      h: Math.max(200, sh + (mv.clientY - my) / zoom),
+    });
+    const up = () => {
+      document.body.classList.remove('lumen-dragging');
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mouseup', up);
+    };
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+  }, [win.w, win.h, zoom, onFocus, onUpdate]);
+
+  // Scroll on the title bar to cycle through stack tabs
+  const handleHeaderWheel = useCallback((e) => {
+    if (!stackWins || stackWins.length < 2) return;
+    e.stopPropagation();
+    const idx = stackWins.findIndex(w => w.id === win.id);
+    const next = (idx + (e.deltaY > 0 ? 1 : -1) + stackWins.length) % stackWins.length;
+    onTabSelect(stackWins[next].id);
+  }, [stackWins, win.id, onTabSelect]);
+
+  return (
+    <div
+      data-code-window="true"
+      data-window-active={active ? "true" : undefined}
+      onMouseDown={onFocus}
+      style={{
+        position:'absolute',
+        left:win.x, top:win.y,
+        width:win.w, height:win.h,
+        zIndex:win.z,
+        display:'flex', flexDirection:'column',
+        background:'#101012',
+        borderRadius:10,
+        overflow:'hidden',
+        border: active ? '1px solid rgba(34,197,94,0.4)' : '1px solid #1e1e1e',
+        boxShadow: active
+          ? '0 24px 60px rgba(0,0,0,0.65), 0 0 0 4px rgba(34,197,94,0.04), 0 0 32px rgba(34,197,94,0.07)'
+          : '0 16px 44px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.015)',
+        transition:'border-color 0.2s, box-shadow 0.2s',
+      }}
+    >
+      {/* Title bar — scroll here to cycle tabs */}
+      <div onWheel={handleHeaderWheel}>
+        <WindowHeader
+          win={win} active={active} zoom={zoom} isDirty={isDirty}
+          onMouseDown={startDrag}
+          onClose={onClose}
+          onRun={onRun} onStop={onStop}
+          onSave={onSave} onStack={onStack}
+          onToggleImage={onToggleImage}
+        />
+      </div>
+
+      {/* Tab strip — only shown when 2+ windows are stacked */}
+      {stackWins && stackWins.length > 1 && (
+        <StackTabBar
+          stackWins={stackWins}
+          activeId={win.id}
+          onTabSelect={onTabSelect}
+          onUnstack={onUnstack}
+        />
+      )}
+
+      <div style={{ flex:1, display:'flex', flexDirection:'row', minHeight:0, overflow:'hidden' }}>
+        <CodeEditor
+          content={content}
+          language={language}
+          winId={win.id}
+          onChange={(val) => onUpdate({ content: val })}
+        />
+        {win.imageOpen && win.imageDataUrl && (
+          <div style={{
+            width:300, flexShrink:0,
+            display:'flex', flexDirection:'column',
+            borderLeft:'1px solid #1a1a22',
+            background:'#07070a',
+            overflow:'hidden',
+          }}>
+            <div style={{
+              height:26, flexShrink:0,
+              display:'flex', alignItems:'center',
+              padding:'0 8px 0 10px',
+              background:'#0a0a10',
+              borderBottom:'1px solid #13131a',
+              gap:6,
+            }}>
+              <span style={{ color:'#5a3a7a', lineHeight:1 }}>{IC.image}</span>
+              <span style={{ fontSize:10, color:'#6b3fa8', fontFamily:'JetBrains Mono, monospace', flex:1 }}>Reference</span>
+              <button
+                onClick={() => onUpdate({ imageDataUrl: null, imageOpen: false })}
+                title="Remove image"
+                style={{ background:'none', border:'none', color:'#444', fontSize:14, cursor:'pointer', padding:'0 2px', lineHeight:1 }}
+                onMouseEnter={e => e.currentTarget.style.color='#ef4444'}
+                onMouseLeave={e => e.currentTarget.style.color='#444'}
+              >×</button>
+            </div>
+            <div style={{ flex:1, overflow:'auto', padding:8 }}>
+              <img
+                src={win.imageDataUrl}
+                alt="Reference"
+                style={{ width:'100%', display:'block', borderRadius:4 }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+      {win.runOpen && (
+        <RunPanel
+          winId={win.id}
+          running={win.running}
+          onClose={onCloseRun}
+          onStop={onStop}
+          onRerun={onRun}
+        />
+      )}
+      <ResizeHandle onMouseDown={startResize}/>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+// INFINITE CANVAS
+// ═══════════════════════════════════════════════════════════
+function InfiniteCanvas({
+  windows, activeId, pan, zoom,
+  onPan, onZoom, onUpdate, onClose, onFocus, onRun, onStop, onCloseRun, onSave,
+  onStack, onUnstack, onSelectStackTab, onToggleImage,
+  onEmptyClick,
+}) {
+  const canvasRef = useRef();
+  const isPanning = useRef(false);
+  const lastMouse = useRef({ x:0, y:0 });
+  const spaceHeld = useRef(false);
+
+  useEffect(() => {
+    const kd = (e) => { if (e.code === 'Space') { spaceHeld.current = true; } };
+    const ku = (e) => { if (e.code === 'Space') { spaceHeld.current = false; } };
+    window.addEventListener('keydown', kd);
+    window.addEventListener('keyup', ku);
+    return () => { window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku); };
+  }, []);
+
+  const handleMouseDown = useCallback((e) => {
+    if (e.button === 1 || (e.button === 0 && (spaceHeld.current || e.target === canvasRef.current))) {
+      e.preventDefault();
+      isPanning.current = true;
+      lastMouse.current = { x: e.clientX, y: e.clientY };
+    }
+    if (e.button === 0 && e.target === canvasRef.current) onEmptyClick();
+  }, [onEmptyClick]);
+
+  const handleMouseMove = useCallback((e) => {
+    if (!isPanning.current) return;
+    const dx = e.clientX - lastMouse.current.x;
+    const dy = e.clientY - lastMouse.current.y;
+    lastMouse.current = { x: e.clientX, y: e.clientY };
+    onPan(dx, dy);
+  }, [onPan]);
+
+  const handleMouseUp = useCallback(() => { isPanning.current = false; }, []);
+
+  const handleWheel = useCallback((e) => {
+    // Only let scroll go to a window when it's the active/focused one.
+    // Scrolling over an inactive window pans the canvas instead.
+    const insideActiveWindow = e.target.closest && e.target.closest('[data-window-active="true"]');
+    if (insideActiveWindow && !e.ctrlKey && !e.metaKey) return;
+
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) {
+      const rect = canvasRef.current.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      const delta = e.deltaY < 0 ? 1.08 : 0.93;
+      onZoom(delta, cx, cy);
+    } else {
+      onPan(-e.deltaX * 1.2, -e.deltaY * 1.2);
+    }
+  }, [onPan, onZoom]);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [handleWheel]);
+
+  const dotSpacing = 24 * zoom;
+
+  return (
+    <div
+      ref={canvasRef}
+      onMouseDown={handleMouseDown}
+      onMouseMove={handleMouseMove}
+      onMouseUp={handleMouseUp}
+      onMouseLeave={handleMouseUp}
+      style={{
+        flex:1, overflow:'hidden', position:'relative',
+        background:'#0a0a0a',
+        backgroundImage:`radial-gradient(circle, #1c1c1c 1px, transparent 1px),
+          radial-gradient(ellipse at 40% 40%, rgba(34,197,94,0.025) 0%, transparent 55%),
+          radial-gradient(ellipse at 70% 70%, rgba(129,140,248,0.02) 0%, transparent 50%)`,
+        backgroundSize:`${dotSpacing}px ${dotSpacing}px, 100% 100%, 100% 100%`,
+        backgroundPosition:`${pan.x % dotSpacing}px ${pan.y % dotSpacing}px, center, center`,
+        cursor: isPanning.current ? 'grabbing' : 'default',
+      }}
+    >
+      {/* Zoom indicator */}
+      {Math.abs(zoom - 1) > 0.05 && (
+        <div style={{
+          position:'absolute', bottom:14, right:14, zIndex:500,
+          fontFamily:'JetBrains Mono, monospace', fontSize:10.5,
+          color:'#444', background:'#0c0c0c', border:'1px solid #1a1a1a',
+          borderRadius:5, padding:'3px 8px', pointerEvents:'none',
+        }}>
+          {Math.round(zoom * 100)}%
+        </div>
+      )}
+
+      {/* Canvas transform layer */}
+      <div style={{
+        position:'absolute', top:0, left:0,
+        transform:`translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+        transformOrigin:'0 0',
+        width:0, height:0,
+      }}>
+        {(() => {
+          // Separate stacked from standalone windows
+          const stackMap = new Map();
+          const standalone = [];
+          windows.forEach(w => {
+            if (w.stackId) {
+              if (!stackMap.has(w.stackId)) stackMap.set(w.stackId, []);
+              stackMap.get(w.stackId).push(w);
+            } else {
+              standalone.push(w);
+            }
+          });
+
+          const standaloneNodes = standalone.map(w => (
+            <CodeWindow
+              key={w.id} win={w} active={w.id === activeId} zoom={zoom}
+              onUpdate={p => onUpdate(w.id, p)} onClose={() => onClose(w.id)}
+              onFocus={() => onFocus(w.id)} onRun={() => onRun(w.id)}
+              onStop={() => onStop(w.id)} onCloseRun={() => onCloseRun(w.id)}
+              onSave={() => onSave(w.id)} onStack={() => onStack(w.id)}
+              onToggleImage={() => onToggleImage(w.id)}
+            />
+          ));
+
+          const stackNodes = Array.from(stackMap.entries()).map(([stackId, wins]) => {
+            const activeWin = wins.find(w => w.stackActive) || wins[0];
+            const isAnyActive = wins.some(w => w.id === activeId);
+            return (
+              <CodeWindow
+                key={stackId} win={activeWin} active={isAnyActive} zoom={zoom}
+                stackWins={wins}
+                onUpdate={p => onUpdate(activeWin.id, p)} onClose={() => onClose(activeWin.id)}
+                onFocus={() => onFocus(activeWin.id)} onRun={() => onRun(activeWin.id)}
+                onStop={() => onStop(activeWin.id)} onCloseRun={() => onCloseRun(activeWin.id)}
+                onSave={() => onSave(activeWin.id)} onStack={() => onStack(activeWin.id)}
+                onTabSelect={id => onSelectStackTab(id)} onUnstack={id => onClose(id)}
+                onToggleImage={() => onToggleImage(activeWin.id)}
+              />
+            );
+          });
+
+          return [...standaloneNodes, ...stackNodes];
+        })()}
+      </div>
+
+      {windows.length === 0 && <EmptyCanvas />}
+    </div>
+  );
+}
+
+function EmptyCanvas() {
+  return (
+    <div style={{
+      position:'absolute', inset:0, pointerEvents:'none',
+      display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center',
+      gap:14, color:'#333',
+    }}>
+      <svg width="52" height="52" viewBox="0 0 52 52" fill="none">
+        <circle cx="26" cy="26" r="20" stroke="#222" strokeWidth="1" strokeDasharray="2.5 4"/>
+        <circle cx="26" cy="26" r="4" fill="#22c55e" opacity="0.35"/>
+        <circle cx="10" cy="26" r="2" fill="#c4b5fd" opacity="0.3"/>
+        <circle cx="42" cy="26" r="2" fill="#7dd3fc" opacity="0.3"/>
+      </svg>
+      <div style={{ fontFamily:'JetBrains Mono, monospace', fontSize:12 }}>
+        Click a star to open a file
+      </div>
+      <div style={{ fontSize:11, color:'#2a2a2a', fontFamily:'JetBrains Mono, monospace' }}>
+        Scroll / pinch to zoom · middle-click drag to pan
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+// COMMAND PALETTE
+// ═══════════════════════════════════════════════════════════
+function CommandPalette({ open, onClose, files, onOpenFile, onAction }) {
+  const [q, setQ] = useState('');
+  const [sel, setSel] = useState(0);
+  const inputRef = useRef();
+
+  useEffect(() => {
+    if (open) { setQ(''); setSel(0); setTimeout(() => inputRef.current?.focus(), 20); }
+  }, [open]);
+
+  const ACTIONS = [
+    { id:'tile',    label:'Tile open windows',  hint:'layout' },
+    { id:'closeAll',label:'Close all windows',  hint:'workspace' },
+    { id:'zoomReset',label:'Reset zoom to 100%', hint:'view' },
+  ];
+
+  const items = useMemo(() => {
+    const fileItems = (files || []).map(f => ({
+      kind:'file', id: f.id, label: f.name, hint: f.id,
+    }));
+    const actions = ACTIONS.filter(a => a.id !== 'openAll').map(a => ({ kind:'action', ...a }));
+    const all = [...fileItems, ...actions];
+    const qn = q.toLowerCase().trim();
+    return qn ? all.filter(it => it.label.toLowerCase().includes(qn) || (it.hint||'').includes(qn)) : all;
+  }, [q, files]);
+
+  useEffect(() => setSel(0), [q]);
+
+  const choose = (it) => {
+    if (!it) return;
+    if (it.kind === 'file') onOpenFile(it.id);
+    if (it.kind === 'action') onAction(it.id);
+    onClose();
+  };
+
+  const onKey = (e) => {
+    if (e.key === 'Escape') onClose();
+    if (e.key === 'ArrowDown') { e.preventDefault(); setSel(s => Math.min(items.length-1, s+1)); }
+    if (e.key === 'ArrowUp')   { e.preventDefault(); setSel(s => Math.max(0, s-1)); }
+    if (e.key === 'Enter')     { e.preventDefault(); choose(items[sel]); }
+  };
+
+  if (!open) return null;
+  return (
+    <div onClick={onClose} style={{
+      position:'fixed', inset:0, zIndex:2000,
+      background:'rgba(0,0,0,0.6)',
+      backdropFilter:'blur(8px)',
+      display:'flex', justifyContent:'center', paddingTop:80,
+    }}>
+      <div onClick={e => e.stopPropagation()} style={{
+        width:560, maxHeight:460,
+        display:'flex', flexDirection:'column',
+        background:'#0d0d12',
+        border:'1px solid #202026',
+        borderRadius:12,
+        boxShadow:'0 32px 80px rgba(0,0,0,0.75), 0 0 0 1px rgba(255,255,255,0.025)',
+        overflow:'hidden',
+        animation:'lumen-slideup 0.14s ease',
+      }}>
+        <div style={{
+          display:'flex', alignItems:'center', gap:10,
+          padding:'14px 16px',
+          borderBottom:'1px solid #16161c',
+        }}>
+          <span style={{ color:'#4a4a4a' }}>{IC.search}</span>
+          <input
+            ref={inputRef}
+            value={q}
+            onChange={e => setQ(e.target.value)}
+            onKeyDown={onKey}
+            placeholder="Type a file name or command…"
+            style={{
+              flex:1, background:'transparent', border:'none', outline:'none',
+              color:P.text, fontSize:14, fontFamily:'Inter, sans-serif',
+            }}
+          />
+          <span style={{ fontSize:10, color:'#4a4a4a', fontFamily:'JetBrains Mono, monospace' }}>ESC</span>
+        </div>
+
+        <div style={{ flex:1, overflow:'auto', padding:'5px 0' }}>
+          {items.map((it, i) => (
+            <div key={it.id}
+              onMouseEnter={() => setSel(i)}
+              onClick={() => choose(it)}
+              style={{
+                display:'flex', alignItems:'center', gap:10,
+                padding:'8px 14px',
+                background: i === sel ? '#15151b' : 'transparent',
+                cursor:'pointer',
+              }}
+            >
+              <span style={{ width:18, display:'inline-flex', justifyContent:'center', color:'#666' }}>
+                {it.kind === 'file' ? fileIcon(it.label) : IC.cog}
+              </span>
+              <span style={{
+                fontSize:13,
+                color: i === sel ? P.text : '#b0b0b0',
+                fontFamily: it.kind === 'file' ? 'JetBrains Mono, monospace' : 'inherit',
+              }}>{it.label}</span>
+              <div style={{ flex:1 }}/>
+              <span style={{ fontSize:10, color:'#444', fontFamily:'JetBrains Mono, monospace' }}>{it.hint||''}</span>
+            </div>
+          ))}
+          {items.length === 0 && (
+            <div style={{ padding:24, textAlign:'center', color:'#444', fontSize:12, fontFamily:'JetBrains Mono, monospace' }}>No matches</div>
+          )}
+        </div>
+
+        <div style={{
+          padding:'8px 14px', borderTop:'1px solid #16161c',
+          display:'flex', gap:14, fontSize:10,
+          color:'#444', fontFamily:'JetBrains Mono, monospace',
+        }}>
+          <span>↑↓ navigate</span>
+          <span>↵ open</span>
+          <span>esc close</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+// STATUS BAR
+// ═══════════════════════════════════════════════════════════
+function StatusBar({ windows, activeId, anyRunning, zoom, projectRoot }) {
+  const active = windows.find(w => w.id === activeId);
+  const name = active ? (active.name || '—') : '—';
+  const lineCount = active
+    ? (active.content || '').split('\n').length
+    : 0;
+
+  return (
+    <div style={{
+      height:24, flexShrink:0,
+      display:'flex', alignItems:'center',
+      padding:'0 14px', gap:16,
+      background:'#060608',
+      borderTop:'1px solid #131316',
+      fontFamily:'JetBrains Mono, monospace',
+      fontSize:10.5, color:'#5a5a5a',
+    }}>
+      <span style={{ display:'flex', alignItems:'center', gap:5 }}>
+        <span style={{
+          width:6, height:6, borderRadius:'50%',
+          background: anyRunning ? P.amber : P.green,
+          animation: anyRunning ? 'lumen-twinkle 1.2s infinite' : 'none',
+        }}/>
+        {anyRunning ? 'running' : 'idle'}
+      </span>
+      <span>{windows.length} open</span>
+      <div style={{ flex:1 }}/>
+      <span style={{ color:'#444' }}>{name}</span>
+      {lineCount > 0 && <span style={{ color:'#3a3a3a' }}>{lineCount} lines</span>}
+      <span style={{ color:'#3a3a3a' }}>C++20 · UTF-8 · LF</span>
+      <span style={{ color:'#3a3a3a' }}>{Math.round(zoom*100)}%</span>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+// APP
+// ═══════════════════════════════════════════════════════════
+function App() {
+  const [windows, setWindows] = useState([]);
+  const [activeId, setActiveId] = useState(null);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(1);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [projectRoot, setProjectRoot] = useState(null);
+  const [projectTree, setProjectTree] = useState(null);  // raw fs tree
+
+  // Canvas management — each canvas has an id+name; their window/pan/zoom states
+  // live in canvasSavedRef when not active (and in the normal state vars when active).
+  const [canvases, setCanvases] = useState([{ id: 'c1', name: 'Canvas 1', filePath: null }]);
+  const [activeCanvasId, setActiveCanvasId] = useState('c1');
+  const [showExplorer, setShowExplorer] = useState(true);
+  const canvasSavedRef = useRef({});  // { [canvasId]: { windows, activeId, pan, zoom } }
+  const deleteUndoStack = useRef([]); // [{ filePath, content }]
+  const liveStateRef = useRef({});    // always-fresh snapshot for close handler
+
+  const zRef = useRef(10);
+  // Ensure zRef is always above any loaded window's z so new windows appear on top
+  const syncZ = (ws) => { if (ws?.length) zRef.current = Math.max(zRef.current, ...ws.map(w => w.z || 0)); };
+
+  // Keep liveStateRef in sync so the close handler always has fresh state
+  useEffect(() => {
+    liveStateRef.current = { canvases, activeCanvasId, windows, activeId, pan, zoom };
+  }, [canvases, activeCanvasId, windows, activeId, pan, zoom]);
+
+  // Auto-save on window close
+  useEffect(() => {
+    if (!window.lumen?.onBeforeClose) return;
+    const unsub = window.lumen.onBeforeClose(async () => {
+      const { canvases, activeCanvasId, windows, activeId, pan, zoom } = liveStateRef.current;
+      const cur = canvases?.find(c => c.id === activeCanvasId);
+      if (cur?.filePath && window.lumen) {
+        await window.lumen.saveCanvas(cur.filePath, {
+          version: 1, name: cur.name, windows, activeId, pan, zoom,
+        });
+      }
+      window.lumen.confirmClose();
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!window.lumen) return;
+    const unsub = window.lumen.onDone(({ id }) => {
+      setWindows(ws => ws.map(w => w.id === id ? { ...w, running: false } : w));
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    const h = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPaletteOpen(v => !v); }
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); if (activeId) runWindow(activeId); }
+      if ((e.metaKey || e.ctrlKey) && e.key === '.') { e.preventDefault(); if (activeId) stopWindow(activeId); }
+      if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); if (activeId) saveWindow(activeId); saveCurrentCanvas(canvases, activeCanvasId, windows, activeId, pan, zoom); }
+      if (e.altKey && e.code === 'KeyQ') { e.preventDefault(); tileTwoWindows(); }
+      if (e.altKey && e.code === 'KeyW') { e.preventDefault(); tileWindows(); }
+      if (e.altKey && e.code === 'KeyZ') { e.preventDefault(); cascadeWindows(); }
+      if (e.altKey && e.code === 'KeyA') { e.preventDefault(); fitAllWindows(); }
+      if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !e.shiftKey) {
+        const tag = document.activeElement?.tagName.toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && deleteUndoStack.current.length) {
+          e.preventDefault(); undoDelete();
+        }
+      }
+    };
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  });
+
+  // Paste image from clipboard → attach to active window
+  useEffect(() => {
+    const handlePaste = (e) => {
+      if (!activeId) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (!file) continue;
+          e.preventDefault();
+          const reader = new FileReader();
+          reader.onload = (evt) => {
+            setWindows(ws => ws.map(w =>
+              w.id === activeId ? { ...w, imageDataUrl: evt.target.result, imageOpen: true } : w
+            ));
+          };
+          reader.readAsDataURL(file);
+          return;
+        }
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [activeId]);
+
+  const bringToFront = useCallback((id) => {
+    zRef.current += 1;
+    setWindows(ws => ws.map(w => w.id === id ? { ...w, z: zRef.current } : w));
+    setActiveId(id);
+  }, []);
+
+  const openFolderProject = useCallback(async () => {
+    if (!window.lumen) return;
+    const folderPath = await window.lumen.openFolder();
+    if (!folderPath) return;
+    const tree = await window.lumen.readDirectory(folderPath);
+
+    // Discover .lcanvas files at root level
+    const canvasFiles = (tree || []).filter(item => item.type === 'file' && item.name.endsWith('.lcanvas'));
+    let newCanvases = [];
+    let firstState = null;
+    const freshRef = {};
+
+    if (canvasFiles.length > 0) {
+      for (let i = 0; i < canvasFiles.length; i++) {
+        const cf = canvasFiles[i];
+        const res = await window.lumen.loadCanvas(cf.path);
+        const data = res?.data;
+        const name = data?.name || cf.name.replace(/\.lcanvas$/, '');
+        const id = 'c' + Math.random().toString(36).slice(2, 8);
+        newCanvases.push({ id, name, filePath: cf.path });
+        const state = {
+          windows: data?.windows || [],
+          activeId: data?.activeId || null,
+          pan: data?.pan || { x: 0, y: 0 },
+          zoom: data?.zoom || 1,
+        };
+        if (i === 0) firstState = state;
+        else freshRef[id] = state;
+      }
+    } else {
+      newCanvases = [{ id: 'c1', name: 'Canvas 1', filePath: null }];
+      firstState = { windows: [], activeId: null, pan: { x: 0, y: 0 }, zoom: 1 };
+    }
+
+    canvasSavedRef.current = freshRef;
+    setProjectRoot(folderPath);
+    setProjectTree(tree);
+    setCanvases(newCanvases);
+    setActiveCanvasId(newCanvases[0].id);
+    syncZ(firstState.windows);
+    setWindows(firstState.windows);
+    setActiveId(firstState.activeId);
+    setPan(firstState.pan);
+    setZoom(firstState.zoom);
+  }, []);
+
+  // Save the current canvas state to its .lcanvas file (if it has one)
+  const saveCurrentCanvas = useCallback(async (canvasesSnap, curId, ws, aid, p, z) => {
+    const cur = canvasesSnap.find(c => c.id === curId);
+    if (cur?.filePath && window.lumen) {
+      await window.lumen.saveCanvas(cur.filePath, {
+        version: 1, name: cur.name,
+        windows: ws, activeId: aid, pan: p, zoom: z,
+      });
+    }
+    canvasSavedRef.current[curId] = { windows: ws, activeId: aid, pan: p, zoom: z };
+  }, []);
+
+  // Switch to an existing canvas — saves current state first, loads target from file if available
+  const switchCanvas = useCallback(async (targetId) => {
+    if (targetId === activeCanvasId) return;
+    await saveCurrentCanvas(canvases, activeCanvasId, windows, activeId, pan, zoom);
+
+    const target = canvases.find(c => c.id === targetId);
+    if (target?.filePath && window.lumen) {
+      const res = await window.lumen.loadCanvas(target.filePath);
+      if (res?.data) {
+        const d = res.data;
+        syncZ(d.windows);
+        setWindows(d.windows || []);
+        setActiveId(d.activeId || null);
+        setPan(d.pan || { x: 0, y: 0 });
+        setZoom(d.zoom || 1);
+        setActiveCanvasId(targetId);
+        return;
+      }
+    }
+    const saved = canvasSavedRef.current[targetId] || { windows: [], activeId: null, pan: { x:0, y:0 }, zoom: 1 };
+    syncZ(saved.windows);
+    setWindows(saved.windows);
+    setActiveId(saved.activeId);
+    setPan(saved.pan);
+    setZoom(saved.zoom);
+    setActiveCanvasId(targetId);
+  }, [activeCanvasId, canvases, windows, activeId, pan, zoom, saveCurrentCanvas]);
+
+  // Create a new blank canvas, save it as a .lcanvas file if a project is open
+  const newCanvas = useCallback(async () => {
+    await saveCurrentCanvas(canvases, activeCanvasId, windows, activeId, pan, zoom);
+    const id = 'c' + Date.now();
+    const maxNum = canvases.reduce((m, c) => { const n = c.name.match(/^Canvas (\d+)$/); return n ? Math.max(m, +n[1]) : m; }, 0);
+    const name = `Canvas ${maxNum + 1}`;
+    let filePath = null;
+    if (projectRoot && window.lumen) {
+      filePath = `${projectRoot}/${name.replace(/ /g, '-').toLowerCase()}.lcanvas`;
+      await window.lumen.saveCanvas(filePath, {
+        version: 1, name, windows: [], activeId: null, pan: { x:0, y:0 }, zoom: 1,
+      });
+      const tree = await window.lumen.readDirectory(projectRoot);
+      setProjectTree(tree);
+    }
+    canvasSavedRef.current[id] = { windows: [], activeId: null, pan: { x:0, y:0 }, zoom: 1 };
+    setCanvases(prev => [...prev, { id, name, filePath }]);
+    setWindows([]);
+    setActiveId(null);
+    setPan({ x: 0, y: 0 });
+    setZoom(1);
+    setActiveCanvasId(id);
+  }, [activeCanvasId, canvases, windows, activeId, pan, zoom, projectRoot, saveCurrentCanvas]);
+
+  // Close a canvas tab — saves its file but does NOT delete it; file reappears on next folder open
+  const deleteCanvas = useCallback(async (id) => {
+    const canvas = canvases.find(c => c.id === id);
+    if (!canvas) return;
+    // If closing the active canvas, save its state first
+    if (id === activeCanvasId && canvas.filePath && window.lumen) {
+      await window.lumen.saveCanvas(canvas.filePath, {
+        version: 1, name: canvas.name,
+        windows, activeId, pan, zoom,
+      });
+    }
+    const remaining = canvases.filter(c => c.id !== id);
+    setCanvases(remaining);
+    if (id === activeCanvasId) {
+      if (remaining.length === 0) {
+        setWindows([]); setActiveId(null); setPan({ x:0, y:0 }); setZoom(1); setActiveCanvasId(null);
+        return;
+      }
+      const next = remaining[0];
+      const saved = canvasSavedRef.current[next.id] || { windows: [], activeId: null, pan: { x:0, y:0 }, zoom: 1 };
+      if (next.filePath && window.lumen) {
+        const res = await window.lumen.loadCanvas(next.filePath);
+        if (res?.data) {
+          const d = res.data;
+          syncZ(d.windows);
+          setWindows(d.windows || []);
+          setActiveId(d.activeId || null);
+          setPan(d.pan || { x: 0, y: 0 });
+          setZoom(d.zoom || 1);
+          setActiveCanvasId(next.id);
+          return;
+        }
+      }
+      syncZ(saved.windows);
+      setWindows(saved.windows);
+      setActiveId(saved.activeId);
+      setPan(saved.pan);
+      setZoom(saved.zoom);
+      setActiveCanvasId(next.id);
+    }
+  }, [canvases, activeCanvasId, windows, activeId, pan, zoom]);
+
+  // Delete a file — moves to Trash, saves content for in-app undo
+  const deleteFile = useCallback(async (filePath) => {
+    if (!window.lumen) return;
+    const result = await window.lumen.trashFile(filePath);
+    if (result?.error) return;
+    // Push to undo stack (content returned by main process before trash)
+    deleteUndoStack.current.push({ filePath, content: result.content || '' });
+    // If it was a .lcanvas file, close that canvas tab
+    if (filePath.endsWith('.lcanvas')) {
+      const canvas = canvases.find(c => c.filePath === filePath);
+      if (canvas) {
+        setCanvases(prev => prev.filter(c => c.id !== canvas.id));
+        if (canvas.id === activeCanvasId) {
+          setWindows([]); setActiveId(null); setPan({ x:0, y:0 }); setZoom(1); setActiveCanvasId(null);
+        }
+      }
+    }
+    // Close any open editor window for this file
+    setWindows(ws => ws.filter(w => w.filePath !== filePath));
+    // Refresh tree
+    if (projectRoot) {
+      const tree = await window.lumen.readDirectory(projectRoot);
+      setProjectTree(tree);
+    }
+  }, [canvases, activeCanvasId, projectRoot]);
+
+  // Undo last file deletion — restores from in-app buffer
+  const undoDelete = useCallback(async () => {
+    if (!deleteUndoStack.current.length || !window.lumen) return;
+    const { filePath, content } = deleteUndoStack.current.pop();
+    await window.lumen.saveFile(filePath, content);
+    // If it was a .lcanvas, re-open as canvas tab
+    if (filePath.endsWith('.lcanvas')) {
+      const res = await window.lumen.loadCanvas(filePath);
+      const data = res?.data;
+      const name = data?.name || filePath.split('/').pop().replace(/\.lcanvas$/, '');
+      const newId = 'c' + Date.now();
+      const state = { windows: data?.windows || [], activeId: data?.activeId || null, pan: data?.pan || { x:0, y:0 }, zoom: data?.zoom || 1 };
+      canvasSavedRef.current[newId] = state;
+      setCanvases(prev => [...prev, { id: newId, name, filePath }]);
+    }
+    if (projectRoot) {
+      const tree = await window.lumen.readDirectory(projectRoot);
+      setProjectTree(tree);
+    }
+  }, [projectRoot]);
+
+  const openFileFromPath = useCallback(async (filePath) => {
+    if (!filePath) return;
+    // .lcanvas files switch to (or open) that canvas
+    if (filePath.endsWith('.lcanvas')) {
+      const existing = canvases.find(c => c.filePath === filePath);
+      if (existing) { switchCanvas(existing.id); return; }
+      // Canvas tab not open — load from file and add tab
+      if (!window.lumen) return;
+      const res = await window.lumen.loadCanvas(filePath);
+      const data = res?.data;
+      const name = data?.name || filePath.split('/').pop().replace(/\.lcanvas$/, '');
+      await saveCurrentCanvas(canvases, activeCanvasId, windows, activeId, pan, zoom);
+      const newId = 'c' + Date.now();
+      const state = { windows: data?.windows || [], activeId: data?.activeId || null, pan: data?.pan || { x:0, y:0 }, zoom: data?.zoom || 1 };
+      syncZ(state.windows);
+      canvasSavedRef.current[newId] = state;
+      setCanvases(prev => [...prev, { id: newId, name, filePath }]);
+      setWindows(state.windows);
+      setActiveId(state.activeId);
+      setPan(state.pan);
+      setZoom(state.zoom);
+      setActiveCanvasId(newId);
+      return;
+    }
+    const existing = windows.find(w => w.filePath === filePath);
+    if (existing) { bringToFront(existing.id); return; }
+    if (!window.lumen) return;
+    const result = await window.lumen.readFile(filePath);
+    if (result?.error) return;
+    zRef.current += 1;
+    const offset = (windows.length % 8) * 26;
+    const id = 'w' + Math.random().toString(36).slice(2, 8);
+    const name = filePath.split('/').pop();
+    setWindows(ws => [...ws, {
+      id, name, filePath,
+      content: result.content,
+      language: getLanguage(name),
+      sampleFile: null,
+      x: 80 + offset, y: 60 + offset,
+      w: 500, h: 380, z: zRef.current,
+      runOpen: false, running: false,
+    }]);
+    setActiveId(id);
+  }, [windows, bringToFront, canvases, switchCanvas]);
+
+  const openDiskFile = useCallback(async () => {
+    if (!window.lumen) return;
+    const result = await window.lumen.openFile();
+    if (!result || result.error) return;
+    const existing = windows.find(w => w.filePath === result.filePath);
+    if (existing) { bringToFront(existing.id); return; }
+    zRef.current += 1;
+    const offset = (windows.length % 8) * 26;
+    const id = 'w' + Math.random().toString(36).slice(2, 8);
+    setWindows(ws => [...ws, {
+      id, name: result.name, filePath: result.filePath,
+      content: result.content,
+      language: getLanguage(result.name),
+      sampleFile: null,
+      x: 80 + offset, y: 60 + offset,
+      w: 500, h: 380, z: zRef.current,
+      runOpen: false, running: false,
+    }]);
+    setActiveId(id);
+  }, [windows, bringToFront]);
+
+  const closeWindow = useCallback((id) => {
+    setWindows(ws => {
+      const closing = ws.find(w => w.id === id);
+      const rem = ws.filter(w => w.id !== id);
+
+      if (closing?.stackId) {
+        const peers = rem.filter(w => w.stackId === closing.stackId);
+        if (peers.length === 1) {
+          // Last peer — dissolve the stack
+          setActiveId(cur => cur === id ? peers[0].id : cur);
+          return rem.map(w => w.id === peers[0].id ? { ...w, stackId: null, stackActive: false } : w);
+        }
+        if (peers.length > 0) {
+          // If we closed the active tab, activate the next peer in insertion order
+          if (closing.stackActive) {
+            const next = peers[0];
+            setActiveId(cur => cur === id ? next.id : cur);
+            return rem.map(w => w.stackId === closing.stackId ? { ...w, stackActive: w.id === next.id } : w);
+          }
+          return rem;
+        }
+      }
+
+      setActiveId(cur => cur === id ? (rem[rem.length - 1]?.id || null) : cur);
+      return rem;
+    });
+  }, []);
+
+  const updateWindow = useCallback((id, patch) => {
+    setWindows(ws => {
+      const win = ws.find(w => w.id === id);
+      // Sync position/size changes to all windows in the same stack
+      const posPatch = {};
+      if ('x' in patch) posPatch.x = patch.x;
+      if ('y' in patch) posPatch.y = patch.y;
+      if ('w' in patch) posPatch.w = patch.w;
+      if ('h' in patch) posPatch.h = patch.h;
+      const syncPos = win?.stackId && Object.keys(posPatch).length > 0;
+      return ws.map(w => {
+        if (w.id === id) return { ...w, ...patch };
+        if (syncPos && w.stackId === win.stackId) return { ...w, ...posPatch };
+        return w;
+      });
+    });
+  }, []);
+
+  const runWindow = useCallback((id) => {
+    const win = windows.find(w => w.id === id);
+    if (!win) return;
+    const content = win.content || '';
+    const filename = win.name || 'code.cpp';
+    bringToFront(id);
+    setWindows(ws => ws.map(w => w.id === id ? { ...w, running: true, runOpen: true } : w));
+    if (window.lumen) window.lumen.compileAndRun(id, filename, content);
+  }, [windows, bringToFront]);
+
+  const stopWindow = useCallback((id) => {
+    if (window.lumen) window.lumen.stopProcess(id);
+    updateWindow(id, { running: false });
+  }, [updateWindow]);
+
+  const closeRun = useCallback((id) => {
+    updateWindow(id, { runOpen: false, running: false });
+    if (window.lumen) window.lumen.stopProcess(id);
+  }, [updateWindow]);
+
+  const saveWindow = useCallback(async (id) => {
+    if (!window.lumen) return;
+    const win = windows.find(w => w.id === id);
+    if (!win) return;
+    const result = await window.lumen.saveFile(win.filePath || null, win.content || '');
+    if (result?.filePath) updateWindow(id, { filePath: result.filePath });
+  }, [windows, updateWindow]);
+
+  // Option+A — pan + zoom to fit the 2 most recently focused windows (no repositioning)
+  const fitAllWindows = useCallback(() => {
+    if (windows.length === 0) return;
+    const vpW = window.innerWidth - 260;
+    const vpH = window.innerHeight - 44 - 24;
+    const pad = 48;
+    // Pick top-2 units by highest z (same priority as Option+Q)
+    const seenStacks = new Set();
+    const units = [];
+    [...windows].sort((a, b) => b.z - a.z).forEach(w => {
+      if (!w.stackId) {
+        units.push(w);
+      } else if (!seenStacks.has(w.stackId)) {
+        seenStacks.add(w.stackId);
+        units.push(windows.find(p => p.stackId === w.stackId && p.stackActive) || w);
+      }
+    });
+    const focus = units.slice(0, Math.min(2, units.length));
+    const minX = Math.min(...focus.map(w => w.x));
+    const minY = Math.min(...focus.map(w => w.y));
+    const maxX = Math.max(...focus.map(w => w.x + w.w));
+    const maxY = Math.max(...focus.map(w => w.y + w.h));
+    const newZoom = Math.min((vpW - pad * 2) / (maxX - minX), (vpH - pad * 2) / (maxY - minY), 1.4);
+    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+    setZoom(newZoom);
+    setPan({ x: vpW / 2 - cx * newZoom, y: vpH / 2 - cy * newZoom });
+  }, [windows]);
+
+  // Ctrl+Q — cascade: fan windows out so all title bars are visible, keep sizes
+  const cascadeWindows = useCallback(() => {
+    if (windows.length === 0) return;
+    const seenStacks = new Set();
+    const units = [];
+    [...windows].sort((a, b) => a.z - b.z).forEach(w => {
+      if (!w.stackId) {
+        units.push([w.id]);
+      } else if (!seenStacks.has(w.stackId)) {
+        seenStacks.add(w.stackId);
+        units.push(windows.filter(p => p.stackId === w.stackId).map(p => p.id));
+      }
+    });
+    const posMap = {};
+    units.forEach((ids, i) => {
+      zRef.current += 1;
+      ids.forEach(id => { posMap[id] = { x: 40 + i * 36, y: 40 + i * 36, z: zRef.current }; });
+    });
+    setWindows(ws => ws.map(w => ({ ...w, ...posMap[w.id] })));
+    setPan({ x: 0, y: 0 });
+    setZoom(1);
+  }, [windows]);
+
+  // Option+Q — tile the 2 most recently focused windows side by side
+  const tileTwoWindows = useCallback(() => {
+    if (windows.length < 2) return;
+    const cw = window.innerWidth - 260;
+    const ch = window.innerHeight - 44 - 24;
+    const gap = 14;
+    // Build unique units sorted by highest z (most recently focused first)
+    const seenStacks = new Set();
+    const units = [];
+    [...windows].sort((a, b) => b.z - a.z).forEach(w => {
+      if (!w.stackId) {
+        units.push([w.id]);
+      } else if (!seenStacks.has(w.stackId)) {
+        seenStacks.add(w.stackId);
+        units.push(windows.filter(p => p.stackId === w.stackId).map(p => p.id));
+      }
+    });
+    if (units.length < 2) return;
+    const halfW = Math.max(320, (cw - gap * 3) / 2);
+    const h = Math.max(220, ch - gap * 2);
+    // Find the rightmost edge of all OTHER windows and place the pair beyond it
+    const tiledIds = new Set([...units[0], ...units[1]]);
+    const others = windows.filter(w => !tiledIds.has(w.id));
+    const startX = others.length > 0
+      ? Math.max(...others.map(w => w.x + w.w)) + gap * 2
+      : gap;
+    const startY = gap;
+    zRef.current += 2;
+    const z0 = zRef.current - 1, z1 = zRef.current;
+    setWindows(ws => ws.map(w => {
+      if (units[0].includes(w.id)) return { ...w, x: startX, y: startY, w: halfW, h, z: z0 };
+      if (units[1].includes(w.id)) return { ...w, x: startX + halfW + gap, y: startY, w: halfW, h, z: z1 };
+      return w;
+    }));
+    setZoom(1);
+    // Pan so the two windows are centered in the viewport
+    const groupCenterX = startX + halfW + gap / 2;
+    const groupCenterY = startY + h / 2;
+    const vpW = window.innerWidth - 260;
+    const vpH = window.innerHeight - 44 - 24;
+    setPan({ x: vpW / 2 - groupCenterX, y: vpH / 2 - groupCenterY });
+  }, [windows]);
+
+  const tileWindows = useCallback(() => {
+    const cw = window.innerWidth - 260;
+    const ch = window.innerHeight - 44 - 24;
+    if (windows.length === 0) return;
+    // Treat each stack as one unit so stacked windows tile together
+    const units = [];
+    const seenStacks = new Set();
+    windows.forEach(w => {
+      if (!w.stackId) {
+        units.push([w.id]);
+      } else if (!seenStacks.has(w.stackId)) {
+        seenStacks.add(w.stackId);
+        units.push(windows.filter(p => p.stackId === w.stackId).map(p => p.id));
+      }
+    });
+    const n = units.length;
+    const cols = Math.ceil(Math.sqrt(n));
+    const rows = Math.ceil(n / cols);
+    const gap = 14;
+    const cellW = (cw - gap * (cols + 1)) / cols;
+    const cellH = (ch - gap * (rows + 1)) / rows;
+    const posMap = {};
+    units.forEach((ids, i) => {
+      const pos = {
+        x: gap + (i % cols) * (cellW + gap),
+        y: gap + Math.floor(i / cols) * (cellH + gap),
+        w: Math.max(320, cellW),
+        h: Math.max(220, cellH),
+      };
+      ids.forEach(id => { posMap[id] = pos; });
+    });
+    setWindows(ws => ws.map(w => ({ ...w, ...posMap[w.id] })));
+    setPan({ x: 0, y: 0 });
+    setZoom(1);
+  }, [windows]);
+
+  const closeAllWindows = useCallback(() => { setWindows([]); setActiveId(null); }, []);
+
+  // Stack the given window with the top-most other window
+  const stackWindow = useCallback((id) => {
+    setWindows(ws => {
+      const win = ws.find(w => w.id === id);
+      if (!win) return ws;
+      const others = ws.filter(w => w.id !== id).sort((a, b) => b.z - a.z);
+      if (others.length === 0) return ws;
+      const target = others[0];
+      const stackId = target.stackId || ('stack-' + Date.now());
+      return ws.map(w => {
+        if (w.id === id)
+          // New window becomes the active tab; snap to target's size
+          return { ...w, stackId, stackActive: true, x: target.x, y: target.y, w: target.w, h: target.h };
+        if (w.stackId === stackId)
+          // All existing peers become inactive
+          return { ...w, stackActive: false };
+        if (w.id === target.id && !target.stackId)
+          return { ...w, stackId, stackActive: false };
+        return w;
+      });
+    });
+  }, []);
+
+  // Switch the visible tab within a stack — does NOT change z-order
+  const selectStackTab = useCallback((id) => {
+    setWindows(ws => {
+      const win = ws.find(w => w.id === id);
+      if (!win?.stackId) return ws;
+      return ws.map(w =>
+        w.stackId === win.stackId ? { ...w, stackActive: w.id === id } : w
+      );
+    });
+    setActiveId(id);
+  }, []);
+
+  // Pop a single window out of its stack
+  const unstackWindow = useCallback((id) => {
+    setWindows(ws => {
+      const win = ws.find(w => w.id === id);
+      if (!win) return ws;
+      const peers = ws.filter(w => w.stackId === win.stackId && w.id !== id);
+      return ws.map(w => {
+        if (w.id === id) return { ...w, stackId: null, stackActive: false, x: w.x + 60, y: w.y + 40 };
+        // If only one peer remains, dissolve the stack
+        if (peers.length === 1 && w.id === peers[0].id)
+          return { ...w, stackId: null, stackActive: false };
+        // Make the first remaining peer active if we popped the active tab
+        if (win.stackActive && w.id === peers[0]?.id)
+          return { ...w, stackActive: true };
+        return w;
+      });
+    });
+  }, []);
+
+  const createNewFile = useCallback(async (fileName) => {
+    if (!projectRoot || !window.lumen) return;
+    const filePath = `${projectRoot}/${fileName}`;
+    const result = await window.lumen.saveFile(filePath, '');
+    if (result?.ok || result?.filePath) {
+      const tree = await window.lumen.readDirectory(projectRoot);
+      setProjectTree(tree);
+      openFileFromPath(filePath);
+    }
+  }, [projectRoot, openFileFromPath]);
+
+  const toggleImage = useCallback((id) => {
+    setWindows(ws => ws.map(w => w.id === id ? { ...w, imageOpen: !w.imageOpen } : w));
+  }, []);
+
+  const handlePan = useCallback((dx, dy) => setPan(p => ({ x: p.x + dx, y: p.y + dy })), []);
+  const handleZoom = useCallback((delta, cx, cy) => {
+    setZoom(z => {
+      const newZ = Math.max(0.2, Math.min(4, z * delta));
+      setPan(p => ({ x: cx - (cx - p.x) * (newZ / z), y: cy - (cy - p.y) * (newZ / z) }));
+      return newZ;
+    });
+  }, []);
+
+  const handleAction = useCallback((id) => {
+    if (id === 'tile')      tileWindows();
+    if (id === 'closeAll')  closeAllWindows();
+    if (id === 'zoomReset') { setZoom(1); setPan({ x: 0, y: 0 }); }
+  }, [tileWindows, closeAllWindows]);
+
+  const activeWin    = windows.find(w => w.id === activeId);
+  const openFilePaths = windows.map(w => w.filePath).filter(Boolean);
+  const anyRunning    = windows.some(w => w.running);
+  // Flat file list for command palette (derived from tree)
+  const projectFiles  = useMemo(() => flattenTree(projectTree || []), [projectTree]);
+
+  return (
+    <div style={{ width:'100vw', height:'100vh', display:'flex', flexDirection:'column', overflow:'hidden' }}>
+      <TopBar
+        onTile={tileWindows}
+        onOpenAll={null}
+        onCloseAll={closeAllWindows}
+        onCmdPalette={() => setPaletteOpen(true)}
+        onOpenFile={openDiskFile}
+        onOpenFolder={openFolderProject}
+        projectRoot={projectRoot}
+      />
+
+      <div style={{ flex:1, display:'flex', minHeight:0 }}>
+        {showExplorer && <FileExplorer
+          tree={projectTree}
+          openFilePaths={openFilePaths}
+          activeFilePath={activeWin?.filePath || null}
+          onOpen={openFileFromPath}
+          onOpenFolder={openFolderProject}
+          canvases={canvases}
+          activeCanvasId={activeCanvasId}
+          onSwitchCanvas={switchCanvas}
+          onNewCanvas={newCanvas}
+          onDeleteCanvas={deleteCanvas}
+          onDeleteFile={deleteFile}
+          onNewFile={createNewFile}
+          onCollapse={() => setShowExplorer(false)}
+        />}
+        {!showExplorer && (
+          <div
+            onClick={() => setShowExplorer(true)}
+            title="Show explorer"
+            style={{
+              width:18, flexShrink:0,
+              background:'#06060c',
+              borderRight:'1px solid #1a1a28',
+              cursor:'pointer', display:'flex',
+              alignItems:'center', justifyContent:'center',
+            }}
+            onMouseEnter={e => e.currentTarget.style.background='#0e0e1a'}
+            onMouseLeave={e => e.currentTarget.style.background='#06060c'}
+          >
+            <span style={{ color:'#333', fontSize:9, writingMode:'vertical-rl', letterSpacing:2, userSelect:'none' }}>▶</span>
+          </div>
+        )}
+        <InfiniteCanvas
+          windows={windows}
+          activeId={activeId}
+          pan={pan} zoom={zoom}
+          onPan={handlePan}
+          onZoom={handleZoom}
+          onUpdate={updateWindow}
+          onClose={closeWindow}
+          onFocus={bringToFront}
+          onRun={runWindow}
+          onStop={stopWindow}
+          onCloseRun={closeRun}
+          onSave={saveWindow}
+          onStack={stackWindow}
+          onUnstack={unstackWindow}
+          onSelectStackTab={selectStackTab}
+          onToggleImage={toggleImage}
+          onEmptyClick={() => setActiveId(null)}
+        />
+      </div>
+
+      <StatusBar windows={windows} activeId={activeId} anyRunning={anyRunning} zoom={zoom} projectRoot={projectRoot} />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        files={projectFiles}
+        onOpenFile={openFileFromPath}
+        onAction={handleAction}
+      />
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
